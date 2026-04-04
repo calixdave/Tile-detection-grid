@@ -1042,3 +1042,17 @@ def main():
 
 if __name__ == "__main__":
     main()
+test.
+import joblib
+
+MODEL_PATH = "/home/ucanlab/Downloads/tile_color_model.joblib"
+
+print("before load")
+model = joblib.load(MODEL_PATH)
+print("after load")
+print("type:", type(model))
+
+if hasattr(model, "classes_"):
+    print("classes:", model.classes_)
+
+print("done")
