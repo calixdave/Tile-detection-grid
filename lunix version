@@ -1089,3 +1089,20 @@ if hasattr(model, "predict_proba"):
     print("after predict_proba:", p)
 
 print("done")
+
+Test 3 
+# /home/ucanlab/Downloads/test_model_keys.py
+import joblib
+
+MODEL_PATH = "/home/ucanlab/Downloads/tile_color_model.joblib"
+
+obj = joblib.load(MODEL_PATH)
+
+print("type:", type(obj))
+
+if isinstance(obj, dict):
+    print("keys:", list(obj.keys()))
+    for k, v in obj.items():
+        print(f"{k}: {type(v)}")
+else:
+    print("not a dict")
