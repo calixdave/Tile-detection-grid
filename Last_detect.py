@@ -71,7 +71,18 @@ HEADING_SEQUENCE = ["FRONT", "RIGHT", "BACK", "LEFT"]
 # LOAD MODEL
 # ============================================================
 
-model = joblib.load(MODEL_PATH)
+loaded = joblib.load(MODEL_PATH)
+
+# Fix: handle dict vs real model
+if isinstance(loaded, dict):
+    model = loaded.get("model", None)
+    if model is None:
+        print("ERROR: Model not found inside dict!")
+        exit()
+else:
+    model = loaded
+
+print("Loaded model type:", type(model))
 
 # ============================================================
 # FEATURE EXTRACTION
