@@ -6,8 +6,8 @@ import time
 import traceback
 import joblib
 import json
+import tempfile
 import subprocess
-from pathlib import Path
 from collections import defaultdict, Counter
 
 # =============================================================================
@@ -21,6 +21,7 @@ ARUCO_DEBUG_USE_SUBPROCESS = True
 ARUCO_PROBE_VERBOSE = False
 ARUCO_DEBUG_TMP_DIR = os.path.join(os.path.expanduser("~"), "Downloads", "aruco_debug_tmp")
 os.makedirs(ARUCO_DEBUG_TMP_DIR, exist_ok=True)
+
 
 
 def dbg(tag, *parts):
@@ -40,7 +41,7 @@ def dbg_exc(tag):
 # LINUX / RASPBERRY PI RUNTIME VERSION
 # - no OpenCV windows
 # - no live preview loop
-# - one still-frame capture after each Enter press
+# - still-frame burst capture after each Enter press
 # - Linux-safe paths
 # - Pi-safe camera backend
 # - safe ArUco compatibility for older/newer OpenCV builds
@@ -58,11 +59,11 @@ PROCESS_WIDTH = 800
 USE_CENTER_CROP = True
 CENTER_CROP_FRAC = 0.68
 
-# LIGHTER MODE:
-# One stabilized still capture per heading
-CAPTURE_FRAMES_PER_HEADING = 1
-CAPTURE_WARMUP_FRAMES = 4
-CAPTURE_SLEEP_BETWEEN = 0.0
+CAPTURE_FRAMES_PER_HEADING = 4
+CAPTURE_WARMUP_FRAMES = 2
+CAPTURE_SLEEP_BETWEEN = 0.08
+FRAME_SAMPLE_RATE = 1
+OBJECT_DETECT_EVERY_NTH_CAPTURED_FRAME = 1
 
 # ------------------------------
 # LOCAL ROBOT DIRECTIONS
@@ -109,6 +110,7 @@ USE_NORMALIZE_LIGHTING = False
 REGION_CONF_MIN = 0.55
 TOP2_MARGIN_MIN = 0.18
 PATCH_MIN_ACCEPTS = 3
+HEADING_VOTE_MIN_FRAC = 0.50
 
 DARK_V_MAX = 60
 LOW_S_MAX = 40
@@ -130,6 +132,7 @@ STATE_TARGET  = 3
 TARGET_IDS   = {0}
 OBSTACLE_IDS = {1}
 ARUCO_DICT_NAME = "DICT_4X4_50"
+MIN_STRONG_MARKER_HITS = 2
 
 # ------------------------------
 # BIG GRID (9x10) = COLOR ONLY
@@ -170,12 +173,14 @@ def resize_keep_aspect(frame, target_w):
     return cv2.resize(frame, (target_w, int(h * s)), interpolation=cv2.INTER_AREA)
 
 
+
 def normalize_lighting(frame_bgr):
     lab = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2LAB)
     l, a, b = cv2.split(lab)
     l = cv2.equalizeHist(l)
     lab = cv2.merge([l, a, b])
     return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
 
 
 def open_camera(index=0):
@@ -205,6 +210,7 @@ def open_camera(index=0):
     return cap
 
 
+
 def crop_center_view(frame_bgr):
     if not USE_CENTER_CROP:
         return frame_bgr
@@ -216,12 +222,14 @@ def crop_center_view(frame_bgr):
     return frame_bgr[:, x1:x2]
 
 
+
 def prepare_frame(frame_bgr):
     frame = resize_keep_aspect(frame_bgr, PROCESS_WIDTH)
     frame = crop_center_view(frame)
     if USE_NORMALIZE_LIGHTING:
         frame = normalize_lighting(frame)
     return frame
+
 
 
 def get_front_roi(frame_bgr):
@@ -231,6 +239,7 @@ def get_front_roi(frame_bgr):
     y1 = max(0, min(h - 2, y1))
     y2 = max(y1 + 2, min(h, y2))
     return y1, y2
+
 
 
 def split_into_slots(frame_w, y1, y2, pad_x_frac, pad_y_frac):
@@ -257,6 +266,7 @@ def split_into_slots(frame_w, y1, y2, pad_x_frac, pad_y_frac):
     return slots
 
 
+
 def expand_rect(x1, y1, x2, y2, w, h, fx, fy):
     rw = x2 - x1
     rh = y2 - y1
@@ -268,6 +278,7 @@ def expand_rect(x1, y1, x2, y2, w, h, fx, fy):
         min(w, x2 + ex),
         min(h, y2 + ey),
     )
+
 
 
 def state_char(s):
@@ -284,11 +295,16 @@ def state_char(s):
 # =============================================================================
 def load_model_bundle(model_path):
     print("Loading model bundle from:", model_path, flush=True)
+    dbg("A", "enter load_model_bundle")
 
     bundle = joblib.load(model_path)
+    dbg("B", "after joblib.load", type(bundle))
 
     if not isinstance(bundle, dict):
         raise RuntimeError("Expected joblib bundle dict with keys 'model' and 'classes'.")
+
+    print("Bundle keys:", list(bundle.keys()), flush=True)
+    dbg("C", "bundle keys ok")
 
     if "model" not in bundle:
         raise RuntimeError("Model bundle missing key: 'model'")
@@ -297,6 +313,7 @@ def load_model_bundle(model_path):
 
     clf = bundle["model"]
     classes = bundle["classes"]
+    dbg("D", "extracted model/classes")
 
     if clf is None:
         raise RuntimeError("Loaded classifier is None")
@@ -309,6 +326,7 @@ def load_model_bundle(model_path):
         raise RuntimeError("Loaded classes is not list/tuple/ndarray")
 
     classes = [str(c).upper() for c in classes]
+    dbg("E", "normalized classes", classes)
 
     expected_features = None
     if hasattr(clf, "support_vectors_"):
@@ -321,6 +339,7 @@ def load_model_bundle(model_path):
             expected_features = int(clf.n_features_in_)
         except Exception:
             expected_features = None
+    dbg("F", "expected_features", expected_features)
 
     print("Classifier type:", type(clf), flush=True)
     print("Loaded model classes:", classes, flush=True)
@@ -328,6 +347,45 @@ def load_model_bundle(model_path):
     print("Has predict_proba:", hasattr(clf, "predict_proba"), flush=True)
     print("Expected features:", expected_features, flush=True)
 
+    test_cap = None
+    try:
+        dbg("G", "before test camera open")
+        test_cap = open_camera(CAMERA_INDEX)
+        dbg("H", "after test camera open", "isOpened=", test_cap.isOpened() if test_cap else None)
+
+        if test_cap is not None and test_cap.isOpened():
+            dbg("I", "before test camera read")
+            ret, frame = test_cap.read()
+            dbg("J", "after test camera read", "ret=", ret, "frame_none=", frame is None)
+
+            if ret and frame is not None:
+                dbg("K", "test frame shape", frame.shape)
+                dbg("L", "before test prepare_frame")
+                test_prepared = prepare_frame(frame)
+                dbg("M", "after test prepare_frame", "shape=", test_prepared.shape if test_prepared is not None else None)
+                dbg("N", "before tiny resize")
+                test_small = cv2.resize(frame, (320, 240))
+                dbg("O", "after tiny resize", test_small.shape)
+                if DEBUG_SAVE_TEST_FRAME:
+                    dbg("P", "before imwrite", DEBUG_TEST_FRAME_PATH)
+                    ok = cv2.imwrite(DEBUG_TEST_FRAME_PATH, test_small)
+                    dbg("Q", "after imwrite", ok)
+            else:
+                dbg("R", "test camera read failed")
+        else:
+            dbg("S", "test camera did not open")
+    except Exception:
+        dbg_exc("T")
+    finally:
+        if test_cap is not None:
+            dbg("U", "before test camera release")
+            test_cap.release()
+            dbg("V", "after test camera release")
+
+    dbg("W", "load_model_bundle done")
+    dbg("X", "returning classifier bundle")
+    dbg("Y", "load_model_bundle exit point")
+    dbg("Z", "finished load_model_bundle")
     return clf, classes, expected_features
 
 
@@ -348,6 +406,7 @@ def region_features(region_bgr):
     return np.array(feats, dtype=np.float32).reshape(1, -1)
 
 
+
 def reject_as_unknown(region_bgr):
     if region_bgr is None or region_bgr.size == 0:
         return True
@@ -364,6 +423,7 @@ def reject_as_unknown(region_bgr):
     if mean_s < LOW_S_MAX and mean_v > WHITE_V_MIN:
         return True
     return False
+
 
 
 def predict_region_label_conf(region_bgr, clf, classes, expected_features=None):
@@ -395,6 +455,7 @@ def predict_region_label_conf(region_bgr, clf, classes, expected_features=None):
     return lab1, top1
 
 
+
 def get_color_patches(slot_bgr):
     h, w = slot_bgr.shape[:2]
     ph = max(8, int(PATCH_WIN_FRAC * h))
@@ -414,6 +475,7 @@ def get_color_patches(slot_bgr):
         slot_bgr[h//4:3*h//4, w-strip_w:w],
     ])
     return [p for p in patches if p is not None and p.size != 0]
+
 
 
 def predict_slot_color_multiview(slot_bgr, clf, classes, expected_features=None):
@@ -450,6 +512,7 @@ def _aruco_dict_constant(name):
     return getattr(cv2.aruco, name, None)
 
 
+
 def init_aruco():
     dbg("CH1", "enter init_aruco")
     if not hasattr(cv2, "aruco"):
@@ -469,6 +532,7 @@ def init_aruco():
         dbg("CH3", "no supported aruco dictionary constant found")
         return None, None
 
+    dbg("CH4", "before dictionary build")
     if hasattr(cv2.aruco, "getPredefinedDictionary"):
         aruco_dict = cv2.aruco.getPredefinedDictionary(dkey)
     elif hasattr(cv2.aruco, "Dictionary_get"):
@@ -476,7 +540,9 @@ def init_aruco():
     else:
         dbg("CH5", "no dictionary getter available")
         return None, None
+    dbg("CH6", "after dictionary build")
 
+    dbg("CH7", "before DetectorParameters build")
     if hasattr(cv2.aruco, "DetectorParameters"):
         params = cv2.aruco.DetectorParameters()
     elif hasattr(cv2.aruco, "DetectorParameters_create"):
@@ -484,8 +550,16 @@ def init_aruco():
     else:
         dbg("CH8", "no DetectorParameters API available")
         return None, None
+    dbg("CH9", "after DetectorParameters build")
 
+    # IMPORTANT FOR THIS PI DEBUG PATH:
+    # Do not set extra ArUco parameter properties here, and do not build
+    # cv2.aruco.ArucoDetector(...). The crash is happening after CH9 on this Pi,
+    # so we return immediately with the simplest legacy-compatible objects.
+    dbg("CH10", "returning legacy aruco objects only")
     return None, (aruco_dict, params)
+
+
 
 
 def _aruco_probe_result_path(tag):
@@ -494,11 +568,13 @@ def _aruco_probe_result_path(tag):
 
 
 def run_aruco_probe_subprocess(gray, mode_tag="base"):
+    dbg("D9", f"enter run_aruco_probe_subprocess mode={mode_tag}")
     img_path = os.path.join(ARUCO_DEBUG_TMP_DIR, f"aruco_probe_{mode_tag}.png")
     result_path = _aruco_probe_result_path(mode_tag)
 
     try:
         ok = cv2.imwrite(img_path, gray)
+        dbg("E0", f"saved probe image={ok} path={img_path}")
         if not ok:
             return [], None
     except Exception:
@@ -506,12 +582,14 @@ def run_aruco_probe_subprocess(gray, mode_tag="base"):
         return [], None
 
     cmd = [sys.executable, __file__, "--aruco-probe", img_path, result_path]
+    dbg("E2", "running subprocess:", " ".join(cmd))
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True)
     except Exception:
         dbg_exc("E3")
         return [], None
 
+    dbg("E4", f"subprocess returncode={proc.returncode}")
     if DEBUG_MODE:
         if proc.stdout.strip():
             print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
@@ -519,9 +597,11 @@ def run_aruco_probe_subprocess(gray, mode_tag="base"):
             print(proc.stderr, end="" if proc.stderr.endswith("\n") else "\n")
 
     if proc.returncode != 0:
+        dbg("E5", f"aruco probe failed/crashed mode={mode_tag}")
         return [], None
 
     if not os.path.exists(result_path):
+        dbg("E6", f"missing result file mode={mode_tag} path={result_path}")
         return [], None
 
     try:
@@ -532,31 +612,58 @@ def run_aruco_probe_subprocess(gray, mode_tag="base"):
 
     ids = payload.get("ids", None)
     corners = payload.get("corners_count", 0)
+    dbg("E8", f"probe payload ids={ids} corners_count={corners}")
     return [None] * int(corners), ids
 
 
 def detect_aruco_corners(gray, detector, legacy_pack):
     if detector is None and legacy_pack is None:
+        dbg("DA", "aruco detector unavailable")
         return [], None
 
+    dbg("DA0", f"gray shape={getattr(gray, 'shape', None)} dtype={getattr(gray, 'dtype', None)}")
     if ARUCO_DEBUG_USE_SUBPROCESS:
+        dbg("DA1", "using subprocess aruco probe")
         return run_aruco_probe_subprocess(gray, mode_tag="gray_base")
 
     try:
         if detector is not None:
+            dbg("DA", "before detector.detectMarkers")
             corners, ids, _ = detector.detectMarkers(gray)
+            dbg("DB", "after detector.detectMarkers")
         else:
             aruco_dict, params = legacy_pack
+            dbg("DA", "before legacy detectMarkers")
             corners, ids, _ = cv2.aruco.detectMarkers(gray, aruco_dict, parameters=params)
+            dbg("DB", "after legacy detectMarkers")
     except Exception:
         dbg_exc("DC")
         return [], None
     return corners, ids
 
 
+def _normalize_detected_ids(ids):
+    if ids is None:
+        return []
+    try:
+        arr = np.asarray(ids).reshape(-1)
+        return [int(x) for x in arr.tolist()]
+    except Exception:
+        try:
+            return [int(x) for x in ids]
+        except Exception:
+            return []
+
+
+def detect_aruco_ids(gray, detector, legacy_pack):
+    corners, ids = detect_aruco_corners(gray, detector, legacy_pack)
+    return _normalize_detected_ids(ids)
+
+
 def aruco_gray_variants(roi_bgr):
     gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
     return [gray]
+
 
 
 def ids_to_object_state(ids_list):
@@ -654,37 +761,34 @@ def detect_three_color_slots(frame_bgr, clf, classes, expected_features=None):
     return labels, confs
 
 
+
 def detect_three_object_slots(frame_bgr, aruco_detector, aruco_legacy):
     h, w = frame_bgr.shape[:2]
     y1, y2 = get_front_roi(frame_bgr)
     slots_obj = split_into_slots(w, y1, y2, SLOT_PAD_X_FRAC_OBJ, SLOT_PAD_Y_FRAC_OBJ)
 
-    exp_slots = [expand_rect(x1, sy1, x2, sy2, w, h, OBJ_EXPAND_X_FRAC, OBJ_EXPAND_Y_FRAC)
-                 for (x1, sy1, x2, sy2) in slots_obj]
+    exp_slots = [
+        expand_rect(x1, sy1, x2, sy2, w, h, OBJ_EXPAND_X_FRAC, OBJ_EXPAND_Y_FRAC)
+        for (x1, sy1, x2, sy2) in slots_obj
+    ]
 
     slot_ids = [[], [], []]
     if aruco_detector is not None or aruco_legacy is not None:
-        fx1 = min(s[0] for s in exp_slots)
-        fy1 = min(s[1] for s in exp_slots)
-        fx2 = max(s[2] for s in exp_slots)
-        fy2 = max(s[3] for s in exp_slots)
-        full_roi = frame_bgr[fy1:fy2, fx1:fx2]
+        for i, (x1, y1s, x2, y2s) in enumerate(exp_slots):
+            roi = frame_bgr[y1s:y2s, x1:x2]
+            if roi.size == 0:
+                continue
 
-        if full_roi.size != 0:
             seen = set()
-            for gray in aruco_gray_variants(full_roi):
-                corners, ids = detect_aruco_corners(gray, aruco_detector, aruco_legacy)
-                if ids is None or len(ids) == 0:
+            for gray in aruco_gray_variants(roi):
+                ids_list = detect_aruco_ids(gray, aruco_detector, aruco_legacy)
+                if not ids_list:
                     continue
-                for corner, marker_id in zip(corners, ids.flatten().tolist()):
-                    pts = corner.reshape(-1, 2)
-                    cx_local = float(np.mean(pts[:, 0]))
-                    abs_cx = fx1 + cx_local
-                    best_slot = min(range(3), key=lambda j: abs(abs_cx - 0.5 * (exp_slots[j][0] + exp_slots[j][2])))
-                    key = (best_slot, int(marker_id))
-                    if key not in seen:
-                        slot_ids[best_slot].append(int(marker_id))
-                        seen.add(key)
+                for marker_id in ids_list:
+                    marker_id = int(marker_id)
+                    if marker_id not in seen:
+                        slot_ids[i].append(marker_id)
+                        seen.add(marker_id)
 
     obj_states = []
     for i in range(3):
@@ -692,48 +796,87 @@ def detect_three_object_slots(frame_bgr, aruco_detector, aruco_legacy):
         if decoded_state is not None:
             obj_states.append(decoded_state)
         else:
-            obj_states.append(STATE_EMPTY)
+            objs_default = STATE_EMPTY
+            obj_states.append(objs_default)
     return obj_states, slot_ids
 
 
 # =============================================================================
-# Capture one heading using one still frame
+# Capture one heading using one shared loop for both color + object
 # =============================================================================
-def capture_one_still_frame(cap):
-    frame = None
+def capture_heading(cap, clf, classes, expected_features, aruco_detector, aruco_legacy, frames_per_heading=CAPTURE_FRAMES_PER_HEADING):
+    color_votes = [Counter(), Counter(), Counter()]
+    object_votes = [Counter(), Counter(), Counter()]
+    used_frames = 0
 
-    # Warmup frames so the image settles after the robot/camera turn
-    for _ in range(CAPTURE_WARMUP_FRAMES):
-        ret, temp = cap.read()
-        if ret and temp is not None:
-            frame = temp
+    # Small warmup so the camera settles after each turn
+    warmups = 0
+    while warmups < CAPTURE_WARMUP_FRAMES:
+        ret, _frame = cap.read()
+        if ret and _frame is not None:
+            warmups += 1
         time.sleep(0.03)
 
-    # One final still frame
-    ret, final_frame = cap.read()
-    if ret and final_frame is not None:
-        frame = final_frame
+    attempts = 0
+    max_attempts = max(int(frames_per_heading) * 3, 8)
 
-    return frame
+    while used_frames < int(frames_per_heading) and attempts < max_attempts:
+        attempts += 1
+        ret, frame = cap.read()
+        if not ret or frame is None:
+            time.sleep(0.03)
+            continue
 
+        prepared = prepare_frame(frame)
+        labels, _ = detect_three_color_slots(prepared, clf, classes, expected_features)
 
-def capture_heading(cap, clf, classes, expected_features, aruco_detector, aruco_legacy):
-    frame = capture_one_still_frame(cap)
-    if frame is None:
-        return ["UNK", "UNK", "UNK"], [STATE_EMPTY, STATE_EMPTY, STATE_EMPTY], 0
+        if OBJECT_DETECT_EVERY_NTH_CAPTURED_FRAME <= 1 or (used_frames % OBJECT_DETECT_EVERY_NTH_CAPTURED_FRAME == 0):
+            obj_states, slot_ids = detect_three_object_slots(prepared, aruco_detector, aruco_legacy)
+        else:
+            obj_states, slot_ids = [STATE_EMPTY, STATE_EMPTY, STATE_EMPTY], [[], [], []]
 
-    prepared = prepare_frame(frame)
+        for i in range(3):
+            color_votes[i][labels[i]] += 1
+            if len(slot_ids[i]) > 0:
+                object_votes[i][obj_states[i]] += 2
+            else:
+                object_votes[i][STATE_EMPTY] += 1
 
-    if DEBUG_SAVE_TEST_FRAME:
-        try:
-            cv2.imwrite(DEBUG_TEST_FRAME_PATH, prepared)
-        except Exception:
-            dbg_exc("SAVE_TEST_FRAME")
+        used_frames += 1
+        if CAPTURE_SLEEP_BETWEEN > 0:
+            time.sleep(CAPTURE_SLEEP_BETWEEN)
 
-    labels, _ = detect_three_color_slots(prepared, clf, classes, expected_features)
-    obj_states, _slot_ids = detect_three_object_slots(prepared, aruco_detector, aruco_legacy)
+    colors_out = []
+    objs_out = []
 
-    return labels, obj_states, 1
+    for i in range(3):
+        if not color_votes[i]:
+            colors_out.append("UNK")
+        else:
+            best_lab, best_cnt = color_votes[i].most_common(1)[0]
+            total_cnt = sum(color_votes[i].values())
+            if best_lab == "UNK":
+                colors_out.append("UNK")
+            elif (best_cnt / max(1, total_cnt)) < HEADING_VOTE_MIN_FRAC:
+                colors_out.append("UNK")
+            else:
+                colors_out.append(best_lab)
+
+        ctr = object_votes[i]
+        if not ctr:
+            objs_out.append(STATE_EMPTY)
+            continue
+
+        target_hits = ctr.get(STATE_TARGET, 0)
+        obs_hits = ctr.get(STATE_OBS, 0)
+        if target_hits >= MIN_STRONG_MARKER_HITS and target_hits >= obs_hits:
+            objs_out.append(STATE_TARGET)
+        elif obs_hits >= MIN_STRONG_MARKER_HITS:
+            objs_out.append(STATE_OBS)
+        else:
+            objs_out.append(STATE_EMPTY)
+
+    return colors_out, objs_out, used_frames
 
 
 # =============================================================================
@@ -748,8 +891,10 @@ def labels_3x3_to_letters(mat_labels):
     return out
 
 
+
 def flatten_letters_row(mat_3x3):
     return [mat_3x3[r][c] for r in range(3) for c in range(3)]
+
 
 
 def normalize_local_direction_name(name):
@@ -761,6 +906,7 @@ def normalize_local_direction_name(name):
         "l": "LEFT",  "left": "LEFT",
     }
     return aliases.get(s)
+
 
 
 def build_scan_sequence(start_local, sweep_dir):
@@ -775,6 +921,7 @@ def build_scan_sequence(start_local, sweep_dir):
     return [LOCAL_DIRECTIONS_CW[(idx0 + step * k) % 4] for k in range(4)]
 
 
+
 def count_known_neighbors(small_letters_3x3):
     known = 0
     for r in range(3):
@@ -787,6 +934,7 @@ def count_known_neighbors(small_letters_3x3):
     return known
 
 
+
 def rotate_3x3(mat):
     return [
         [mat[2][0], mat[1][0], mat[0][0]],
@@ -795,8 +943,10 @@ def rotate_3x3(mat):
     ]
 
 
+
 def flip_lr_3x3(mat):
     return [list(reversed(row)) for row in mat]
+
 
 
 def all_pattern_variants(small_letters):
@@ -817,6 +967,7 @@ def all_pattern_variants(small_letters):
     return variants
 
 
+
 def score_at(big, small, r, c):
     matches, known = 0, 0
     for dr in (-1, 0, 1):
@@ -831,6 +982,7 @@ def score_at(big, small, r, c):
             if big[r + dr][c + dc] == s:
                 matches += 1
     return matches, known
+
 
 
 def find_locations(big, small_letters, min_known=6):
@@ -855,6 +1007,7 @@ def find_locations(big, small_letters, min_known=6):
     return strict, best
 
 
+
 def semantic_state_from_color_object(color_label, raw_obj_state):
     if raw_obj_state == STATE_TARGET:
         return STATE_TARGET
@@ -863,6 +1016,7 @@ def semantic_state_from_color_object(color_label, raw_obj_state):
     if color_label in ("UNK", "UNKNOWN"):
         return STATE_UNKNOWN
     return STATE_EMPTY
+
 
 
 def build_state_grid(color_mat, raw_obj_mat):
@@ -876,13 +1030,16 @@ def build_state_grid(color_mat, raw_obj_mat):
     return mat
 
 
+
 def rotation_deg_to_map_facing(rot_deg):
     mapping = {0: "UP", 90: "LEFT", 180: "DOWN", 270: "RIGHT"}
     return mapping.get(int(rot_deg) % 360, f"ROT_{int(rot_deg) % 360}")
 
 
+
 def rotation_deg_to_front_label(rot_deg):
     return f"{rotation_deg_to_map_facing(rot_deg)} in BIG_GRID view"
+
 
 
 def robot_move_needed_for_map_command(robot_facing_map, desired_map_direction):
@@ -896,6 +1053,7 @@ def robot_move_needed_for_map_command(robot_facing_map, desired_map_direction):
     return rel[delta]
 
 
+
 def movement_translation_table(robot_facing_map):
     return {
         "UP": robot_move_needed_for_map_command(robot_facing_map, "UP"),
@@ -903,6 +1061,7 @@ def movement_translation_table(robot_facing_map):
         "DOWN": robot_move_needed_for_map_command(robot_facing_map, "DOWN"),
         "LEFT": robot_move_needed_for_map_command(robot_facing_map, "LEFT"),
     }
+
 
 
 def save_scan_result_txt(path, letters_row, final_state_mat, strict, best, known, start_local, sweep_dir):
@@ -971,18 +1130,24 @@ def main():
         print("ERROR: tile_color_model.joblib not found:", MODEL_PATH)
         return
 
+    dbg("CF", "before load_model_bundle")
     try:
         clf, classes, expected_features = load_model_bundle(MODEL_PATH)
+        dbg("CG", "after load_model_bundle")
     except Exception as e:
         print("ERROR while loading model bundle:", repr(e))
         return
 
+    dbg("CH", "before init_aruco")
     aruco_detector, aruco_legacy = init_aruco()
+    dbg("CI", "after init_aruco")
     print("Aruco enabled?", (aruco_detector is not None or aruco_legacy is not None))
     print("Aruco dictionary:", ARUCO_DICT_NAME)
     print("TARGET IDs:", TARGET_IDS, " OBSTACLE IDs:", OBSTACLE_IDS)
 
+    dbg("CJ", "before open_camera in main")
     cap = open_camera(CAMERA_INDEX)
+    dbg("CK", "after open_camera in main", "isOpened=", cap.isOpened() if cap else None)
     if not cap.isOpened():
         print("ERROR: Cannot open camera.")
         return
@@ -999,9 +1164,10 @@ def main():
     print("\nYou can start the 4-view scan from ANY robot-relative side.")
     print("Choose which robot-relative side you will scan first: FRONT / RIGHT / BACK / LEFT")
     print("Then choose whether each next scan turns CW or CCW around the robot.")
-    print("After you press Enter, the program grabs one stabilized still frame.")
+    print("After you press Enter, the program grabs a short still-frame burst and votes the result.")
     print("Type q then Enter to quit.\n")
 
+    dbg("CL", "before start_local prompt loop")
     while True:
         start_local_in = input("Start local side [front/right/back/left] (default front): ").strip()
         if start_local_in.lower() == "q":
@@ -1015,6 +1181,7 @@ def main():
             break
         print("Invalid choice. Try again.")
 
+    dbg("CM", "before sweep prompt loop")
     while True:
         sweep_dir = input("Sweep direction [cw/ccw] (default cw): ").strip().lower()
         if sweep_dir == "q":
@@ -1027,11 +1194,14 @@ def main():
             break
         print("Invalid sweep. Try again.")
 
+    dbg("CN", "before build_scan_sequence", start_local, sweep_dir)
     scan_sequence = build_scan_sequence(start_local, sweep_dir)
+    dbg("CO", "after build_scan_sequence", scan_sequence)
     print("\nPlanned local scan order:", " -> ".join(scan_sequence))
     print("Example meaning: these are ROBOT-relative sides, not map directions.\n")
 
     heading_index = 0
+    dbg("CP", "before heading loop")
     while heading_index < 4:
         heading_name = scan_sequence[heading_index]
         cmd = input(f"Point camera to robot {heading_name}. Press Enter to scan: ").strip().lower()
@@ -1047,14 +1217,16 @@ def main():
             print("\n=== Scan reset ===\n")
             continue
 
+        dbg("CQ", "about to capture heading", heading_name)
         print(f"\n=== Capturing robot-local side: {heading_name} ===")
         t0 = time.time()
-
+        dbg("CR", "before capture_heading call")
         colors_3, objs_3, used_frames = capture_heading(
-            cap, clf, classes, expected_features, aruco_detector, aruco_legacy
+            cap, clf, classes, expected_features, aruco_detector, aruco_legacy,
+            frames_per_heading=CAPTURE_FRAMES_PER_HEADING,
         )
-
         dt = time.time() - t0
+        dbg("CS", "after capture_heading call", colors_3, objs_3, used_frames, round(dt, 3))
 
         print(f"Used frames: {used_frames}")
         print(f"Elapsed: {dt:.2f} s")
@@ -1069,20 +1241,26 @@ def main():
         heading_index += 1
         print(f"Scan step {heading_index}/4 done.\n")
 
+    dbg("CT", "before final matrix build")
     final_color_mat = color_grid.matrix()
     final_raw_obj_mat = raw_object_grid.matrix()
+    dbg("CU", "after grid matrix build", final_color_mat, final_raw_obj_mat)
     final_state_mat = build_state_grid(final_color_mat, final_raw_obj_mat)
 
+    dbg("CV", "before letters conversion")
     small_letters = labels_3x3_to_letters(final_color_mat)
     letters_row = flatten_letters_row(small_letters)
+    dbg("CW", "letters row", letters_row)
     known = count_known_neighbors(small_letters)
 
     print("\n=== SCAN OVER ===")
     print("letters_row:", ",".join(letters_row))
     print("known neighbors:", f"{known}/8")
 
+    dbg("CX", "before find_locations", "known=", known)
     if known >= MIN_KNOWN_NEIGHBORS:
         strict, best = find_locations(BIG_GRID, small_letters, min_known=MIN_KNOWN_NEIGHBORS)
+        dbg("CY", "after find_locations", strict, best)
     else:
         strict, best = [], []
         print(f"Not enough known neighbors for reliable 9x10 match (need >= {MIN_KNOWN_NEIGHBORS}).")
@@ -1126,10 +1304,19 @@ def main():
         )
         print("Saved result file:", OUTPUT_TXT_PATH)
     except Exception:
-        dbg_exc("SAVE_RESULT")
+        dbg_exc("CZ")
 
     cap.release()
 
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nInterrupted by user.")
+    except Exception:
+        dbg_exc("MAIN")
+        raise
 
 def aruco_probe_once(image_path, result_path):
     if ARUCO_PROBE_VERBOSE:
@@ -1142,38 +1329,42 @@ def aruco_probe_once(image_path, result_path):
         return 0
 
     img = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
+    if ARUCO_PROBE_VERBOSE:
+        print("ARUCO PROBE read image:", None if img is None else img.shape, flush=True)
     if img is None:
         Path(result_path).write_text(json.dumps({"ids": None, "corners_count": 0, "error": "image read failed"}))
         return 2
 
     dkey = _aruco_dict_constant(ARUCO_DICT_NAME)
+    if ARUCO_PROBE_VERBOSE:
+        print("ARUCO PROBE dict const:", dkey, flush=True)
     if dkey is None:
         Path(result_path).write_text(json.dumps({"ids": None, "corners_count": 0, "error": "dict const missing"}))
         return 3
 
     if hasattr(cv2.aruco, "getPredefinedDictionary"):
+        if ARUCO_PROBE_VERBOSE:
+            print("ARUCO PROBE before getPredefinedDictionary", flush=True)
         aruco_dict = cv2.aruco.getPredefinedDictionary(dkey)
     else:
+        if ARUCO_PROBE_VERBOSE:
+            print("ARUCO PROBE before Dictionary_get", flush=True)
         aruco_dict = cv2.aruco.Dictionary_get(dkey)
+    if ARUCO_PROBE_VERBOSE:
+        print("ARUCO PROBE after dictionary", flush=True)
 
+    # Try the least risky call first: no parameters argument
+    if ARUCO_PROBE_VERBOSE:
+        print("ARUCO PROBE before detectMarkers no-params", flush=True)
     corners, ids, _rej = cv2.aruco.detectMarkers(img, aruco_dict)
+    if ARUCO_PROBE_VERBOSE:
+        print("ARUCO PROBE after detectMarkers no-params", flush=True)
 
     ids_out = None if ids is None else [int(x) for x in ids.flatten().tolist()]
     payload = {"ids": ids_out, "corners_count": len(corners)}
     Path(result_path).write_text(json.dumps(payload))
+    if ARUCO_PROBE_VERBOSE:
+        print("ARUCO PROBE wrote payload:", payload, flush=True)
     return 0
 
 
-if __name__ == "__main__":
-    if len(sys.argv) >= 4 and sys.argv[1] == "--aruco-probe":
-        image_path = sys.argv[2]
-        result_path = sys.argv[3]
-        sys.exit(aruco_probe_once(image_path, result_path))
-
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("\nInterrupted by user.")
-    except Exception:
-        dbg_exc("MAIN")
-        raise
