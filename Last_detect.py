@@ -1,102 +1,71 @@
 import cv2
 import numpy as np
-import os
-import sys
-import time
-import math
-import traceback
 import joblib
-from collections import Counter, defaultdict
+import time
+from collections import Counter
 
-# =============================================================================
-# PI STILL-CAPTURE GRID MAPPER
-# TARGET   = flat white circle
-# OBSTACLE = solid black small box
-# Keeps:
-#   - 4-heading scan
-#   - 3 slots per heading
-#   - 3x3 local color matrix
-#   - separate 3x3 object-state matrix
-#   - big-grid matching
-# =============================================================================
+# ============================================================
+# USER SETTINGS
+# ============================================================
 
-# ------------------------------
-# CAMERA / SPEED
-# ------------------------------
-CAMERA_INDEX = 0
-CAMERA_FRAME_WIDTH = 800
-CAMERA_FRAME_HEIGHT = 600
-CAMERA_FPS = 30
+MODEL_PATH = "tile_color_model.joblib"   # change path if needed
+CAM_INDEX = 0
 
-PROCESS_WIDTH = 720          # a bit lighter than 800
-USE_CENTER_CROP = True
-CENTER_CROP_FRAC = 0.74
+VIEW_WIDTH = 960
+VIEW_HEIGHT = 540
 
-CAPTURE_WARMUP_FRAMES = 2
-FRAMES_PER_HEADING = 4       # lighter than before
-CAPTURE_SLEEP_BETWEEN = 0.04
-
-# ------------------------------
-# FRONT ROI
-# ------------------------------
-ROI_TOP_FRAC = 0.62
-ROI_BOT_FRAC = 0.93
-
-# Color slot crop
-SLOT_PAD_X_FRAC_COLOR = 0.020
-SLOT_PAD_Y_FRAC_COLOR = 0.050
-
-# Object slot crop
-SLOT_PAD_X_FRAC_OBJ = 0.005
-SLOT_PAD_Y_FRAC_OBJ = 0.015
-OBJ_EXPAND_X_FRAC = 0.10
-OBJ_EXPAND_Y_FRAC = 0.10
-
-# ------------------------------
-# PATHS
-# ------------------------------
-HOME_DIR = os.path.expanduser("~")
-BASE_DIR = os.path.join(HOME_DIR, "Downloads")
-MODEL_PATH = os.path.join(BASE_DIR, "tile_color_model.joblib")
-OUTPUT_TXT_PATH = os.path.join(BASE_DIR, "scan_result_letters.txt")
-
-# ------------------------------
-# COLOR SETTINGS
-# ------------------------------
-USE_NORMALIZE_LIGHTING = True
-USE_GRAYWORLD = True
+CAPTURE_SECONDS = 1.2
+FRAME_SAMPLE_GAP = 1   # use every frame; increase to 2 if Pi is slow
 
 CONF_THRESH = 0.40
-TOP2_MARGIN_MIN = 0.08
 
-DARK_V_MAX = 45
-LOW_S_MAX = 28
-WHITE_V_MIN = 200
-FLAT_V_STD_MAX = 15
+ROI_TOP_FRAC = 0.62
+ROI_BOT_FRAC = 0.93
+SLOT_PAD_X_FRAC = 0.02
+SLOT_PAD_Y_FRAC = 0.06
 
-# ------------------------------
-# OBJECT STATES
-# ------------------------------
-STATE_UNKNOWN = 0
-STATE_EMPTY   = 1
-STATE_OBS     = 2
-STATE_TARGET  = 3
-
-# ------------------------------
-# MATCH SETTINGS
-# ------------------------------
 ALLOW_ROTATIONS = True
+ALLOW_REFLECTIONS = False
 MIN_KNOWN_NEIGHBORS = 6
 
-# ------------------------------
-# DEBUG
-# ------------------------------
-DEBUG = False
+# ============================================================
+# BIG GRID (same style as before)
+# Put your exact 9x10 map here if you want your original one.
+# ============================================================
 
-# ------------------------------
-# LOCAL ROBOT DIRECTIONS
-# ------------------------------
-LOCAL_DIRECTIONS_CW = ["FRONT", "RIGHT", "BACK", "LEFT"]
+BIG_GRID = [
+    ['B','Y','R','G','B','Y','Y','M','P','Y'],
+    ['B','R','R','Y','P','B','R','R','M','M'],
+    ['Y','G','B','B','G','G','Y','M','M','M'],
+    ['R','B','P','G','M','Y','P','B','Y','P'],
+    ['R','M','M','G','P','Y','G','R','B','G'],
+    ['Y','P','G','R','B','M','M','Y','G','R'],
+    ['P','B','Y','M','R','G','B','P','Y','B'],
+    ['G','Y','R','P','M','B','G','Y','R','M'],
+    ['B','M','G','Y','P','R','M','G','B','Y']
+]
+
+# ============================================================
+# COLOR LABEL MAPPING
+# ============================================================
+
+LABEL_TO_CHAR = {
+    "BLUE":   "B",
+    "GREEN":  "G",
+    "RED":    "R",
+    "YELLOW": "Y",
+    "PINK":   "M",
+    "PURPLE": "P",
+    "UNKNOWN":"?"
+}
+
+DISPLAY_ORDER = ["BLUE", "GREEN", "RED", "YELLOW", "PINK", "PURPLE", "UNKNOWN"]
+
+# ============================================================
+# LOCAL GRID / HEADING MAPPING
+# Agent stays at center = (1,1)
+# For each heading, the 3 visible slots are the nearest row
+# ============================================================
 
 HEADING_TO_CELLS = {
     "FRONT": [(-1, +1), (0, +1), (+1, +1)],
@@ -105,1038 +74,386 @@ HEADING_TO_CELLS = {
     "LEFT":  [(-1, -1), (-1, 0), (-1, +1)],
 }
 
-# ------------------------------
-# BIG GRID
-# ------------------------------
-BIG_GRID = [
-    ['B','Y','R','G','B','Y','Y','M','P','Y'],
-    ['B','R','R','Y','P','B','R','R','M','M'],
-    ['Y','G','B','B','G','G','Y','M','M','M'],
-    ['R','B','P','G','M','Y','P','B','Y','P'],
-    ['R','M','M','G','P','Y','G','M','Y','R'],
-    ['G','P','G','R','B','P','G','Y','M','R'],
-    ['R','B','G','P','M','G','Y','B','R','G'],
-    ['R','P','B','P','M','M','R','Y','M','Y'],
-    ['B','M','G','B','B','P','Y','P','Y','R'],
-]
+HEADING_SEQUENCE = ["FRONT", "RIGHT", "BACK", "LEFT"]
 
-COLOR_TO_LETTER = {
-    "BLUE": "B",
-    "GREEN": "G",
-    "RED": "R",
-    "YELLOW": "Y",
-    "PINK": "M",
-    "PURPLE": "P",
-    "UNK": "?",
-    "UNKNOWN": "?",
-    "AGENT": "A",
-}
+# ============================================================
+# LOAD MODEL
+# ============================================================
 
-# =============================================================================
-# DEBUG
-# =============================================================================
-def dbg(*parts):
-    if DEBUG:
-        print("DEBUG:", *parts, flush=True)
+model = joblib.load(MODEL_PATH)
 
-def dbg_exc():
-    if DEBUG:
-        traceback.print_exc()
-        sys.stdout.flush()
+# ============================================================
+# FEATURE EXTRACTION
+# Must match training style from our earlier code:
+# center crop -> resize 64x64 -> LAB + HSV means/stds
+# ============================================================
 
-# =============================================================================
-# BASIC UTILS
-# =============================================================================
-def pretty_matrix(mat):
-    return "\n".join(" ".join(str(x) for x in row) for row in mat)
-
-def state_char(s):
-    return {
-        STATE_UNKNOWN: "?",
-        STATE_EMPTY:   "E",
-        STATE_OBS:     "O",
-        STATE_TARGET:  "T",
-    }.get(int(s), "?")
-
-def resize_keep_aspect(img, target_w):
+def extract_features(img):
     h, w = img.shape[:2]
-    if w <= 0:
-        return img
-    if w == target_w:
-        return img
-    scale = float(target_w) / float(w)
-    new_h = max(1, int(round(h * scale)))
-    return cv2.resize(img, (target_w, new_h), interpolation=cv2.INTER_AREA)
+    y0, y1 = int(0.25 * h), int(0.75 * h)
+    x0, x1 = int(0.25 * w), int(0.75 * w)
 
-def crop_center_view(img):
-    if not USE_CENTER_CROP:
-        return img
-    h, w = img.shape[:2]
-    frac = max(0.35, min(1.0, CENTER_CROP_FRAC))
-    cw = int(round(w * frac))
-    x1 = max(0, (w - cw) // 2)
-    x2 = min(w, x1 + cw)
-    return img[:, x1:x2]
-
-def gray_world_balance(img_bgr):
-    img = img_bgr.astype(np.float32)
-    b, g, r = cv2.split(img)
-    mb = np.mean(b) + 1e-6
-    mg = np.mean(g) + 1e-6
-    mr = np.mean(r) + 1e-6
-    avg = (mb + mg + mr) / 3.0
-    b *= avg / mb
-    g *= avg / mg
-    r *= avg / mr
-    out = cv2.merge([b, g, r])
-    return np.clip(out, 0, 255).astype(np.uint8)
-
-def normalize_lighting_bgr(img):
-    if USE_GRAYWORLD:
-        img = gray_world_balance(img)
-
-    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
-    l, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
-    l2 = clahe.apply(l)
-    lab2 = cv2.merge([l2, a, b])
-    return cv2.cvtColor(lab2, cv2.COLOR_LAB2BGR)
-
-def prepare_frame(frame_bgr):
-    frame = resize_keep_aspect(frame_bgr, PROCESS_WIDTH)
-    frame = crop_center_view(frame)
-    if USE_NORMALIZE_LIGHTING:
-        frame = normalize_lighting_bgr(frame)
-    return frame
-
-def get_front_roi(frame_bgr):
-    h, _ = frame_bgr.shape[:2]
-    y1 = int(ROI_TOP_FRAC * h)
-    y2 = int(ROI_BOT_FRAC * h)
-    y1 = max(0, min(h - 2, y1))
-    y2 = max(y1 + 2, min(h, y2))
-    return y1, y2
-
-def split_into_slots(frame_w, y1, y2, pad_x_frac, pad_y_frac):
-    pad_x = int(round(pad_x_frac * frame_w))
-    roi_w = max(3, frame_w - 2 * pad_x)
-    slot_w = roi_w // 3
-
-    pad_y = int(round(pad_y_frac * (y2 - y1)))
-    sy1 = y1 + pad_y
-    sy2 = y2 - pad_y
-    sy2 = max(sy1 + 2, sy2)
-
-    slots = []
-    for i in range(3):
-        x1 = pad_x + i * slot_w
-        x2 = pad_x + (i + 1) * slot_w
-        overlap = int(0.04 * slot_w)
-        if i > 0:
-            x1 -= overlap
-        if i < 2:
-            x2 += overlap
-        x1 = max(0, x1)
-        x2 = min(frame_w, x2)
-        slots.append((x1, sy1, x2, sy2))
-    return slots
-
-def expand_rect(x1, y1, x2, y2, w, h, fx, fy):
-    rw = x2 - x1
-    rh = y2 - y1
-    ex = int(round(fx * rw))
-    ey = int(round(fy * rh))
-    return (
-        max(0, x1 - ex),
-        max(0, y1 - ey),
-        min(w, x2 + ex),
-        min(h, y2 + ey),
-    )
-
-# =============================================================================
-# CAMERA
-# =============================================================================
-def open_camera(index=0):
-    cap = None
-    try:
-        cap = cv2.VideoCapture(index, cv2.CAP_V4L2)
-    except Exception:
-        cap = None
-
-    if cap is None or not cap.isOpened():
-        cap = cv2.VideoCapture(index)
-
-    if cap is None or not cap.isOpened():
-        raise RuntimeError("Could not open camera")
-
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_FRAME_WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_FRAME_HEIGHT)
-    cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-    return cap
-
-# =============================================================================
-# MODEL / COLOR
-# =============================================================================
-def normalize_label(label):
-    return str(label).strip().upper()
-
-def load_model_bundle(model_path):
-    bundle = joblib.load(model_path)
-
-    if not isinstance(bundle, dict):
-        raise RuntimeError("Expected joblib bundle dict with keys 'model' and 'classes'.")
-
-    if "model" not in bundle or "classes" not in bundle:
-        raise RuntimeError("Model bundle must contain 'model' and 'classes'.")
-
-    clf = bundle["model"]
-    classes = [normalize_label(c) for c in bundle["classes"]]
-
-    if not hasattr(clf, "predict_proba"):
-        raise RuntimeError("Loaded model has no predict_proba().")
-
-    expected_features = None
-    if hasattr(clf, "n_features_in_"):
-        try:
-            expected_features = int(clf.n_features_in_)
-        except Exception:
-            expected_features = None
-
-    return clf, classes, expected_features
-
-def extract_features(img_bgr):
-    h, w = img_bgr.shape[:2]
-    if h < 4 or w < 4:
-        return np.zeros((18,), dtype=np.float32)
-
-    y0, y1 = int(0.18 * h), int(0.82 * h)
-    x0, x1 = int(0.18 * w), int(0.82 * w)
-    roi = img_bgr[y0:y1, x0:x1]
+    roi = img[y0:y1, x0:x1]
     if roi.size == 0:
-        roi = img_bgr
+        return None
 
     roi = cv2.resize(roi, (64, 64), interpolation=cv2.INTER_AREA)
 
     lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB)
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
-    bgr = roi
 
     feats = []
-    for arr in (lab, hsv, bgr):
+    for arr in (lab, hsv):
         flat = arr.reshape(-1, 3).astype(np.float32)
-        feats.extend(np.mean(flat, axis=0).tolist())
-        feats.extend(np.std(flat, axis=0).tolist())
+        feats.extend(flat.mean(axis=0))
+        feats.extend(flat.std(axis=0))
 
-    return np.asarray(feats, dtype=np.float32)
+    return np.array(feats, dtype=np.float32).reshape(1, -1)
 
-def simple_appearance_reject(img_bgr):
-    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
-    _, s, v = cv2.split(hsv)
-    s_mean = float(np.mean(s))
-    v_mean = float(np.mean(v))
-    v_std = float(np.std(v))
-
-    if v_mean < DARK_V_MAX:
-        return True
-    if s_mean < LOW_S_MAX and v_mean > WHITE_V_MIN:
-        return True
-    if v_std < FLAT_V_STD_MAX and s_mean < LOW_S_MAX:
-        return True
-    return False
-
-def heuristic_color_hint(img_bgr):
-    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
-    h = hsv[:, :, 0].astype(np.float32) * 2.0
-    s = hsv[:, :, 1].astype(np.float32)
-    v = hsv[:, :, 2].astype(np.float32)
-
-    sat_mask = s > 40
-    if np.count_nonzero(sat_mask) < 20:
-        return "UNK"
-
-    hh = h[sat_mask]
-    ss = s[sat_mask]
-    vv = v[sat_mask]
-
-    mean_h = float(np.mean(hh))
-    mean_s = float(np.mean(ss))
-    mean_v = float(np.mean(vv))
-
-    if mean_s < 45:
-        return "UNK"
-
-    if (mean_h >= 0 and mean_h <= 20) or (mean_h >= 340 and mean_h <= 360):
-        return "RED"
-    if mean_h > 20 and mean_h <= 42:
-        return "YELLOW"
-    if mean_h > 42 and mean_h <= 90:
-        return "GREEN"
-    if mean_h > 90 and mean_h <= 185:
-        return "BLUE"
-    if mean_h > 260 and mean_h <= 320:
-        return "PINK" if mean_v > 120 else "PURPLE"
-    if mean_h > 320 and mean_h < 340:
-        return "PINK"
-
-    return "UNK"
-
-def predict_color_once(roi_bgr, clf, classes, expected_features):
-    if roi_bgr is None or roi_bgr.size == 0:
-        return "UNK", 0.0
-
-    if simple_appearance_reject(roi_bgr):
-        return "UNK", 0.0
-
-    feats = extract_features(roi_bgr)
-    if expected_features is not None and int(expected_features) > 0:
-        if feats.shape[0] < expected_features:
-            pad = np.zeros((expected_features,), dtype=np.float32)
-            pad[:feats.shape[0]] = feats
-            feats = pad
-        elif feats.shape[0] > expected_features:
-            feats = feats[:expected_features]
-
-    X = feats.reshape(1, -1)
+def predict_color(img, conf_thresh=CONF_THRESH):
+    feats = extract_features(img)
+    if feats is None:
+        return "UNKNOWN", 0.0
 
     try:
-        proba = clf.predict_proba(X)[0]
+        probs = model.predict_proba(feats)[0]
+        idx = int(np.argmax(probs))
+        conf = float(probs[idx])
+        label = str(model.classes_[idx]).upper()
     except Exception:
-        return "UNK", 0.0
+        pred = model.predict(feats)[0]
+        label = str(pred).upper()
+        conf = 1.0
 
-    if len(proba) != len(classes):
-        return "UNK", 0.0
+    if conf < conf_thresh:
+        return "UNKNOWN", conf
 
-    idx = int(np.argmax(proba))
-    conf = float(proba[idx])
-    label = normalize_label(classes[idx])
-
-    srt = np.sort(proba)[::-1]
-    top2_margin = float(srt[0] - srt[1]) if len(srt) >= 2 else float(srt[0])
-
-    heuristic = heuristic_color_hint(roi_bgr)
-
-    if conf < CONF_THRESH or top2_margin < TOP2_MARGIN_MIN:
-        if heuristic != "UNK":
-            return heuristic, max(conf, 0.45)
-        return "UNK", conf
-
-    if label in ("RED", "PINK", "PURPLE") and heuristic in ("RED", "PINK", "PURPLE"):
-        if conf < 0.60 or top2_margin < 0.18:
-            label = heuristic
+    if label not in LABEL_TO_CHAR:
+        return "UNKNOWN", conf
 
     return label, conf
 
-def make_border_mask(h, w, inner_frac=0.58):
-    mask = np.ones((h, w), dtype=np.uint8) * 255
-    ih = int(h * inner_frac)
-    iw = int(w * inner_frac)
-    y0 = (h - ih) // 2
-    x0 = (w - iw) // 2
-    y1 = y0 + ih
-    x1 = x0 + iw
-    mask[y0:y1, x0:x1] = 0
-    return mask
+# ============================================================
+# HELPERS
+# ============================================================
 
-def crop_with_mask_pixels(roi_bgr, mask):
-    ys, xs = np.where(mask > 0)
-    if ys.size < 25:
-        return roi_bgr
-    pixels = roi_bgr[ys, xs]
-    side = int(math.sqrt(len(pixels)))
-    side = max(8, side)
-    n = side * side
-    if len(pixels) < n:
-        return roi_bgr
-    pixels = pixels[:n]
-    return pixels.reshape(side, side, 3)
+def pretty_matrix(mat):
+    return "\n".join([" ".join(row) for row in mat])
 
-def remove_center_object_for_color(roi_bgr, object_rect_local=None):
-    if roi_bgr is None or roi_bgr.size == 0:
-        return roi_bgr
+def empty_local_grid():
+    g = [["?" for _ in range(3)] for _ in range(3)]
+    g[1][1] = "A"
+    return g
 
-    h, w = roi_bgr.shape[:2]
-    if h < 20 or w < 20:
-        return roi_bgr
+def roi_slots(frame):
+    h, w = frame.shape[:2]
 
-    if object_rect_local is None:
-        mask = make_border_mask(h, w, inner_frac=0.54)
-        return crop_with_mask_pixels(roi_bgr, mask)
+    y0 = int(h * ROI_TOP_FRAC)
+    y1 = int(h * ROI_BOT_FRAC)
 
-    x, y, bw, bh = object_rect_local
-    mask = np.ones((h, w), dtype=np.uint8) * 255
-
-    ex = int(0.15 * bw)
-    ey = int(0.15 * bh)
-    x1 = max(0, x - ex)
-    y1 = max(0, y - ey)
-    x2 = min(w, x + bw + ex)
-    y2 = min(h, y + bh + ey)
-    mask[y1:y2, x1:x2] = 0
-
-    cy1 = int(0.35 * h)
-    cy2 = int(0.65 * h)
-    cx1 = int(0.35 * w)
-    cx2 = int(0.65 * w)
-    mask[cy1:cy2, cx1:cx2] = 0
-
-    return crop_with_mask_pixels(roi_bgr, mask)
-
-def predict_slot_color(roi_bgr, clf, classes, expected_features, object_present=False, object_rect_local=None):
-    if roi_bgr is None or roi_bgr.size == 0:
-        return "UNK", 0.0
-
-    views = [roi_bgr]
-
-    h, w = roi_bgr.shape[:2]
-    y0, y1 = int(0.12 * h), int(0.88 * h)
-    x0, x1 = int(0.12 * w), int(0.88 * w)
-    center_roi = roi_bgr[y0:y1, x0:x1]
-    if center_roi.size != 0:
-        views.append(center_roi)
-
-    if object_present:
-        masked = remove_center_object_for_color(roi_bgr, object_rect_local=object_rect_local)
-        if masked is not None and masked.size != 0:
-            views.append(masked)
-    else:
-        border_only = remove_center_object_for_color(roi_bgr, object_rect_local=None)
-        if border_only is not None and border_only.size != 0:
-            views.append(border_only)
-
-    votes = Counter()
-    conf_bank = defaultdict(float)
-
-    for view in views:
-        label, conf = predict_color_once(view, clf, classes, expected_features)
-        votes[label] += 1
-        conf_bank[label] = max(conf_bank[label], conf)
-
-    if not votes:
-        return "UNK", 0.0
-
-    best_label, _ = votes.most_common(1)[0]
-    return best_label, conf_bank.get(best_label, 0.0)
-
-# =============================================================================
-# OBJECT DETECTION
-# TARGET   = WHITE CIRCLE
-# OBSTACLE = BLACK BOX
-# =============================================================================
-def detect_white_circle(slot_bgr):
-    gray = cv2.cvtColor(slot_bgr, cv2.COLOR_BGR2GRAY)
-    gray = cv2.GaussianBlur(gray, (7, 7), 0)
-
-    circles = cv2.HoughCircles(
-        gray,
-        cv2.HOUGH_GRADIENT,
-        dp=1.2,
-        minDist=max(12, gray.shape[0] // 4),
-        param1=90,
-        param2=16,
-        minRadius=max(6, int(0.08 * min(gray.shape[:2]))),
-        maxRadius=max(12, int(0.28 * min(gray.shape[:2])))
-    )
-
-    best = None
-    best_score = -1e9
-
-    if circles is None:
-        return None
-
-    circles = np.round(circles[0]).astype(int)
-    h, w = gray.shape[:2]
-    cx0 = w / 2.0
-    cy0 = h / 2.0
-
-    for (cx, cy, r) in circles:
-        if r <= 0:
-            continue
-        if cx - r < 0 or cy - r < 0 or cx + r >= w or cy + r >= h:
-            continue
-
-        mask_circle = np.zeros((h, w), dtype=np.uint8)
-        cv2.circle(mask_circle, (cx, cy), r, 255, -1)
-
-        mask_ring = np.zeros((h, w), dtype=np.uint8)
-        cv2.circle(mask_ring, (cx, cy), int(1.25 * r), 255, -1)
-        cv2.circle(mask_ring, (cx, cy), max(1, int(0.95 * r)), 0, -1)
-
-        inside_vals = gray[mask_circle > 0]
-        ring_vals = gray[mask_ring > 0]
-
-        if inside_vals.size < 20 or ring_vals.size < 20:
-            continue
-
-        mean_inside = float(np.mean(inside_vals))
-        mean_ring = float(np.mean(ring_vals))
-        dist_center = math.hypot(cx - cx0, cy - cy0)
-
-        # White target: bright disk, usually brighter than around it
-        score = (mean_inside - 170.0) + 0.6 * (mean_inside - mean_ring) - 0.04 * dist_center
-
-        if mean_inside > 175 and score > best_score:
-            best_score = score
-            best = {
-                "rect": (cx - r, cy - r, 2 * r, 2 * r),
-                "cx": cx,
-                "cy": cy,
-                "r": r,
-                "mean_inside": round(mean_inside, 1),
-                "mean_ring": round(mean_ring, 1),
-                "score": round(score, 1),
-            }
-
-    return best
-
-def detect_black_box(slot_bgr):
-    gray = cv2.cvtColor(slot_bgr, cv2.COLOR_BGR2GRAY)
-    gray = cv2.GaussianBlur(gray, (5, 5), 0)
-
-    _, mask = cv2.threshold(gray, 80, 255, cv2.THRESH_BINARY_INV)
-
-    k = np.ones((3, 3), np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k)
-
-    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    h, w = gray.shape[:2]
-    area_total = h * w
-    cx0 = w / 2.0
-    cy0 = h / 2.0
-
-    best = None
-    best_score = -1e9
-
-    for c in cnts:
-        area = cv2.contourArea(c)
-        if area < 0.015 * area_total:
-            continue
-
-        x, y, bw, bh = cv2.boundingRect(c)
-        if bw < 8 or bh < 8:
-            continue
-
-        aspect = bw / max(1.0, bh)
-        if aspect < 0.55 or aspect > 1.8:
-            continue
-
-        rect_area = float(bw * bh)
-        fill = area / max(1.0, rect_area)
-        if fill < 0.55:
-            continue
-
-        roi = gray[y:y+bh, x:x+bw]
-        if roi.size == 0:
-            continue
-
-        mean_inside = float(np.mean(roi))
-        cx = x + bw / 2.0
-        cy = y + bh / 2.0
-        dist_center = math.hypot(cx - cx0, cy - cy0)
-
-        # Black obstacle: dark filled blob
-        score = (110.0 - mean_inside) + 25.0 * fill + 0.004 * area - 0.03 * dist_center
-
-        if mean_inside < 95 and score > best_score:
-            best_score = score
-            best = {
-                "rect": (x, y, bw, bh),
-                "cx": round(cx, 1),
-                "cy": round(cy, 1),
-                "area": round(area, 1),
-                "fill": round(fill, 2),
-                "mean_inside": round(mean_inside, 1),
-                "score": round(score, 1),
-            }
-
-    return best
-
-def classify_simple_object(slot_bgr):
-    if slot_bgr is None or slot_bgr.size == 0:
-        return STATE_EMPTY, {"kind": "empty", "rect": None}
-
-    target = detect_white_circle(slot_bgr)
-    obstacle = detect_black_box(slot_bgr)
-
-    target_score = target["score"] if target is not None else -1e9
-    obstacle_score = obstacle["score"] if obstacle is not None else -1e9
-
-    if target is None and obstacle is None:
-        return STATE_EMPTY, {"kind": "empty", "rect": None}
-
-    # Prefer whichever is clearly stronger
-    if target_score >= obstacle_score + 4.0 and target is not None:
-        return STATE_TARGET, {
-            "kind": "target",
-            "rect": target["rect"],
-            "details": target
-        }
-
-    if obstacle is not None:
-        return STATE_OBS, {
-            "kind": "obstacle",
-            "rect": obstacle["rect"],
-            "details": obstacle
-        }
-
-    return STATE_TARGET, {
-        "kind": "target",
-        "rect": target["rect"] if target else None,
-        "details": target
-    }
-
-def detect_three_object_slots(frame_bgr):
-    h, w = frame_bgr.shape[:2]
-    y1, y2 = get_front_roi(frame_bgr)
-    slots = split_into_slots(w, y1, y2, SLOT_PAD_X_FRAC_OBJ, SLOT_PAD_Y_FRAC_OBJ)
-
-    obj_states = []
-    obj_debug = []
-
-    for (x1, sy1, x2, sy2) in slots:
-        ex1, ey1, ex2, ey2 = expand_rect(x1, sy1, x2, sy2, w, h, OBJ_EXPAND_X_FRAC, OBJ_EXPAND_Y_FRAC)
-        roi = frame_bgr[ey1:ey2, ex1:ex2]
-        state, dbg_info = classify_simple_object(roi)
-        obj_states.append(state)
-        obj_debug.append(dbg_info)
-
-    return obj_states, obj_debug
-
-# =============================================================================
-# COMBINED SLOT DETECTION
-# =============================================================================
-def detect_three_slots(frame_bgr, clf, classes, expected_features):
-    obj_states, obj_debug = detect_three_object_slots(frame_bgr)
-
-    _, w = frame_bgr.shape[:2]
-    y1, y2 = get_front_roi(frame_bgr)
-    color_slots = split_into_slots(w, y1, y2, SLOT_PAD_X_FRAC_COLOR, SLOT_PAD_Y_FRAC_COLOR)
-
-    labels = []
-    confs = []
-
-    for i, (x1, sy1, x2, sy2) in enumerate(color_slots):
-        roi = frame_bgr[sy1:sy2, x1:x2]
-
-        object_present = (obj_states[i] != STATE_EMPTY)
-        object_rect_local = None
-        if object_present and obj_debug[i] is not None:
-            object_rect_local = obj_debug[i].get("rect")
-
-        lab, conf = predict_slot_color(
-            roi,
-            clf,
-            classes,
-            expected_features,
-            object_present=object_present,
-            object_rect_local=object_rect_local
-        )
-
-        labels.append(lab)
-        confs.append(conf)
-
-    return labels, confs, obj_states, obj_debug
-
-# =============================================================================
-# VOTE GRIDS
-# =============================================================================
-class VoteGrid3x3Labels:
-    def __init__(self):
-        self.votes = defaultdict(Counter)
-
-    def add(self, gx, gy, label):
-        if gx == 0 and gy == 0:
-            return
-        if gx < -1 or gx > 1 or gy < -1 or gy > 1:
-            return
-        self.votes[(gx, gy)][label] += 1
-
-    def best(self, gx, gy):
-        ctr = self.votes.get((gx, gy))
-        if not ctr:
-            return "UNK"
-        return ctr.most_common(1)[0][0]
-
-    def matrix(self):
-        mat = [["UNK"] * 3 for _ in range(3)]
-        mat[1][1] = "AGENT"
-        for gy in (-1, 0, +1):
-            for gx in (-1, 0, +1):
-                if gx == 0 and gy == 0:
-                    continue
-                r = 1 - gy
-                c = 1 + gx
-                mat[r][c] = self.best(gx, gy)
-        return mat
-
-class VoteGrid3x3States:
-    def __init__(self):
-        self.votes = defaultdict(Counter)
-
-    def add(self, gx, gy, state):
-        if gx == 0 and gy == 0:
-            return
-        if gx < -1 or gx > 1 or gy < -1 or gy > 1:
-            return
-        self.votes[(gx, gy)][state] += 1
-
-    def best(self, gx, gy):
-        ctr = self.votes.get((gx, gy))
-        if not ctr:
-            return STATE_EMPTY
-        return ctr.most_common(1)[0][0]
-
-    def matrix(self):
-        mat = [[STATE_EMPTY] * 3 for _ in range(3)]
-        for gy in (-1, 0, +1):
-            for gx in (-1, 0, +1):
-                if gx == 0 and gy == 0:
-                    continue
-                r = 1 - gy
-                c = 1 + gx
-                mat[r][c] = self.best(gx, gy)
-        mat[1][1] = STATE_EMPTY
-        return mat
-
-# =============================================================================
-# HEADING CAPTURE
-# =============================================================================
-def capture_heading(cap, clf, classes, expected_features):
-    color_votes = [Counter(), Counter(), Counter()]
-    object_votes = [Counter(), Counter(), Counter()]
-    last_obj_debug = [None, None, None]
-    used_frames = 0
-
-    warmups = 0
-    while warmups < CAPTURE_WARMUP_FRAMES:
-        ret, frame = cap.read()
-        if ret and frame is not None:
-            warmups += 1
-        time.sleep(0.03)
-
-    attempts = 0
-    max_attempts = max(FRAMES_PER_HEADING * 4, 10)
-
-    while used_frames < FRAMES_PER_HEADING and attempts < max_attempts:
-        attempts += 1
-        ret, frame = cap.read()
-        if not ret or frame is None:
-            time.sleep(0.03)
-            continue
-
-        prepared = prepare_frame(frame)
-
-        labels, confs, obj_states, obj_debug = detect_three_slots(
-            prepared, clf, classes, expected_features
-        )
-
-        for i in range(3):
-            if labels[i] == "UNK":
-                color_votes[i]["UNK"] += 1
-            else:
-                if confs[i] >= 0.70:
-                    color_votes[i][labels[i]] += 3
-                elif confs[i] >= 0.55:
-                    color_votes[i][labels[i]] += 2
-                else:
-                    color_votes[i][labels[i]] += 1
-
-            if obj_states[i] == STATE_TARGET:
-                object_votes[i][obj_states[i]] += 5
-            elif obj_states[i] == STATE_OBS:
-                object_votes[i][obj_states[i]] += 4
-            else:
-                object_votes[i][obj_states[i]] += 1
-
-            last_obj_debug[i] = obj_debug[i]
-
-        used_frames += 1
-        time.sleep(CAPTURE_SLEEP_BETWEEN)
-
-    colors_out = []
-    objs_out = []
+    slot_w = w // 3
+    boxes = []
 
     for i in range(3):
-        colors_out.append(color_votes[i].most_common(1)[0][0] if color_votes[i] else "UNK")
-        objs_out.append(object_votes[i].most_common(1)[0][0] if object_votes[i] else STATE_EMPTY)
+        x0 = i * slot_w
+        x1 = (i + 1) * slot_w
 
-    return colors_out, objs_out, used_frames, last_obj_debug
+        pad_x = int((x1 - x0) * SLOT_PAD_X_FRAC)
+        pad_y = int((y1 - y0) * SLOT_PAD_Y_FRAC)
 
-# =============================================================================
-# MATCHING
-# =============================================================================
-def labels_3x3_to_letters(mat_labels):
-    out = [["?"] * 3 for _ in range(3)]
+        bx0 = max(0, x0 + pad_x)
+        by0 = max(0, y0 + pad_y)
+        bx1 = min(w, x1 - pad_x)
+        by1 = min(h, y1 - pad_y)
+
+        boxes.append((bx0, by0, bx1, by1))
+
+    return boxes
+
+def draw_roi_slots(frame, labels=None):
+    out = frame.copy()
+    boxes = roi_slots(frame)
+
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
+        cv2.rectangle(out, (x0, y0), (x1, y1), (0, 255, 0), 2)
+        if labels and i < len(labels):
+            txt = labels[i]
+            cv2.putText(out, txt, (x0 + 8, y0 + 28),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+    return out
+
+def rotate_grid_90_ccw(grid):
+    arr = np.array(grid)
+    return arr.T[::-1].tolist()
+
+def reflect_grid_lr(grid):
+    return [row[::-1] for row in grid]
+
+def transform_grid(grid, rot_ccw=0, flip=False):
+    g = [row[:] for row in grid]
+    if flip:
+        g = reflect_grid_lr(g)
+    for _ in range(rot_ccw % 4):
+        g = rotate_grid_90_ccw(g)
+    return g
+
+def local_neighbors_only(local3):
+    vals = []
     for r in range(3):
         for c in range(3):
-            out[r][c] = COLOR_TO_LETTER.get(mat_labels[r][c], "?")
+            if (r, c) == (1, 1):
+                continue
+            vals.append(local3[r][c])
+    return vals
+
+def get_window(big, center_r, center_c):
+    H = len(big)
+    W = len(big[0])
+
+    out = [["#" for _ in range(3)] for _ in range(3)]
+    for dr in [-1, 0, +1]:
+        for dc in [-1, 0, +1]:
+            rr = center_r + dr
+            cc = center_c + dc
+            if 0 <= rr < H and 0 <= cc < W:
+                out[dr + 1][dc + 1] = big[rr][cc]
     out[1][1] = "A"
     return out
 
-def flatten_letters_row(mat_3x3):
-    return [mat_3x3[r][c] for r in range(3) for c in range(3)]
+def score_match(local3, win3):
+    known = 0
+    matched = 0
+    for r in range(3):
+        for c in range(3):
+            if (r, c) == (1, 1):
+                continue
+            a = local3[r][c]
+            b = win3[r][c]
+            if a == "?":
+                continue
+            if b == "#":
+                continue
+            known += 1
+            if a == b:
+                matched += 1
+    return matched, known
 
-def normalize_local_direction_name(name):
-    s = str(name).strip().lower()
-    aliases = {
-        "f": "FRONT", "front": "FRONT",
-        "r": "RIGHT", "right": "RIGHT",
-        "b": "BACK",  "back": "BACK",
-        "l": "LEFT",  "left": "LEFT",
-    }
-    return aliases.get(s)
+def find_best_match(local3):
+    candidates = []
 
-def build_scan_sequence(start_local, sweep_dir):
-    start_local = normalize_local_direction_name(start_local)
-    if start_local is None:
-        start_local = "FRONT"
+    transforms = [(0, False)]
+    if ALLOW_ROTATIONS:
+        transforms = []
+        for rot in [0, 1, 2, 3]:
+            transforms.append((rot, False))
+            if ALLOW_REFLECTIONS:
+                transforms.append((rot, True))
 
-    sweep_dir = str(sweep_dir).strip().lower()
-    base = list(LOCAL_DIRECTIONS_CW)
-    idx = base.index(start_local)
+    H = len(BIG_GRID)
+    W = len(BIG_GRID[0])
 
-    if sweep_dir == "ccw":
-        seq = [base[(idx - k) % 4] for k in range(4)]
-    else:
-        seq = [base[(idx + k) % 4] for k in range(4)]
-    return seq
+    for rot, flip in transforms:
+        test_grid = transform_grid(local3, rot_ccw=rot, flip=flip)
 
-def rotate_local_offsets(gx, gy, rot_deg):
-    if rot_deg == 0:
-        return gx, gy
-    if rot_deg == 90:
-        return gy, -gx
-    if rot_deg == 180:
-        return -gx, -gy
-    if rot_deg == 270:
-        return -gy, gx
-    raise ValueError("Bad rotation")
-
-def match_local_to_big(local_letters):
-    rotations = [0, 90, 180, 270] if ALLOW_ROTATIONS else [0]
-    results = []
-
-    big_h = len(BIG_GRID)
-    big_w = len(BIG_GRID[0])
-
-    for center_r in range(big_h):
-        for center_c in range(big_w):
-            for rot in rotations:
-                matches = 0
-                known = 0
-
-                for lr in range(3):
-                    for lc in range(3):
-                        if lr == 1 and lc == 1:
-                            continue
-
-                        letter = local_letters[lr][lc]
-                        if letter == "?":
-                            continue
-
-                        gx = lc - 1
-                        gy = 1 - lr
-                        rgx, rgy = rotate_local_offsets(gx, gy, rot)
-
-                        br = center_r - rgy
-                        bc = center_c + rgx
-
-                        if br < 0 or br >= big_h or bc < 0 or bc >= big_w:
-                            continue
-
-                        known += 1
-                        if BIG_GRID[br][bc] == letter:
-                            matches += 1
+        for r in range(H):
+            for c in range(W):
+                win = get_window(BIG_GRID, r, c)
+                matched, known = score_match(test_grid, win)
 
                 if known >= MIN_KNOWN_NEIGHBORS:
-                    results.append({
-                        "center_row": center_r + 1,
-                        "center_col": center_c + 1,
-                        "rot_deg": rot,
-                        "matches": matches,
+                    candidates.append({
+                        "center_row": r,
+                        "center_col": c,
+                        "rotation_ccw_deg": rot * 90,
+                        "flipped": flip,
+                        "matched": matched,
                         "known": known,
+                        "score": (matched, known),
+                        "window": win,
+                        "local_used": test_grid
                     })
 
-    results.sort(key=lambda d: (-d["matches"], -d["known"], d["center_row"], d["center_col"], d["rot_deg"]))
-    return results
+    if not candidates:
+        return None
 
-# =============================================================================
-# SAVE
-# =============================================================================
-def save_result_text(path, text):
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    candidates.sort(key=lambda x: (x["matched"], x["known"]), reverse=True)
 
-# =============================================================================
-# MAIN
-# =============================================================================
-def main():
-    print("SCRIPT FILE:", __file__)
-    print("HOME_DIR:", HOME_DIR)
-    print("BASE_DIR:", BASE_DIR)
-    print("MODEL_PATH:", MODEL_PATH)
-    print("OUTPUT_TXT_PATH:", OUTPUT_TXT_PATH)
-
-    if not os.path.exists(MODEL_PATH):
-        print("ERROR: tile_color_model.joblib not found:", MODEL_PATH)
-        return
-
-    try:
-        clf, classes, expected_features = load_model_bundle(MODEL_PATH)
-    except Exception as e:
-        print("ERROR while loading model bundle:", repr(e))
-        return
-
-    print("Loaded model classes:", classes)
-    print("Expected features:", expected_features)
-
-    try:
-        cap = open_camera(CAMERA_INDEX)
-    except Exception as e:
-        print("ERROR: Cannot open camera:", repr(e))
-        return
-
-    if not cap.isOpened():
-        print("ERROR: Camera opened False.")
-        return
-
-    color_grid = VoteGrid3x3Labels()
-    raw_object_grid = VoteGrid3x3States()
-
-    print("\nStill-capture scan mode")
-    print("No live preview windows are used.")
-    print(f"Camera frame: {CAMERA_FRAME_WIDTH}x{CAMERA_FRAME_HEIGHT}")
-    print(f"Processing width: {PROCESS_WIDTH}")
-    print(f"Frames captured per heading: {FRAMES_PER_HEADING}")
-    print(f"Center crop enabled: {USE_CENTER_CROP}  fraction={CENTER_CROP_FRAC}")
-
-    print("\nObject markers expected:")
-    print("  TARGET   = white circle")
-    print("  OBSTACLE = solid black small box")
-
-    print("\nYou can start the 4-view scan from ANY robot-relative side.")
-    print("Choose which robot-relative side you will scan first: FRONT / RIGHT / BACK / LEFT")
-    print("Then choose whether each next scan turns CW or CCW around the robot.")
-    print("Type q then Enter to quit.\n")
-
-    start_local_in = input("Start local side [front/right/back/left] (default front): ").strip()
-    if start_local_in.lower() == "q":
-        cap.release()
-        return
-    if not start_local_in:
-        start_local_in = "front"
-
-    sweep_dir = input("Sweep direction [cw/ccw] (default cw): ").strip().lower()
-    if sweep_dir == "q":
-        cap.release()
-        return
-    if sweep_dir not in ("cw", "ccw"):
-        sweep_dir = "cw"
-
-    scan_seq = build_scan_sequence(start_local_in, sweep_dir)
-    print("\nPlanned local scan order:", " -> ".join(scan_seq))
-    print("These are ROBOT-relative sides, not map directions.\n")
-
-    all_heading_debug = []
-
-    for heading in scan_seq:
-        ask = input(f"Point camera to robot {heading}. Press Enter to scan: ")
-        if ask.strip().lower() == "q":
-            cap.release()
-            return
-
-        print(f"\n=== Capturing robot-local side: {heading} ===")
-
-        try:
-            colors_3, objs_3, used_frames, obj_debug = capture_heading(
-                cap, clf, classes, expected_features
-            )
-        except Exception:
-            print("ERROR during capture_heading")
-            dbg_exc()
-            cap.release()
-            return
-
-        print("Observed", heading, "colors (L->R):", colors_3)
-        print("Observed", heading, "objects (L->R):", [state_char(x) for x in objs_3])
-        print("Used frames:", used_frames)
-
-        all_heading_debug.append((heading, colors_3, objs_3, obj_debug))
-
-        cells = HEADING_TO_CELLS[heading]
-        for i, (gx, gy) in enumerate(cells):
-            color_grid.add(gx, gy, colors_3[i])
-            raw_object_grid.add(gx, gy, objs_3[i])
-
-        print()
-
-    cap.release()
-
-    label_mat = color_grid.matrix()
-    obj_mat = raw_object_grid.matrix()
-    letters = labels_3x3_to_letters(label_mat)
-    letters_row = flatten_letters_row(letters)
-
-    known_neighbors = sum(
-        1
-        for r in range(3)
-        for c in range(3)
-        if not (r == 1 and c == 1) and letters[r][c] != "?"
+    best = candidates[0]
+    num_best = sum(
+        1 for c in candidates
+        if c["matched"] == best["matched"] and c["known"] == best["known"]
     )
 
-    matches = match_local_to_big(letters)
+    best["match_type"] = "unique_strict" if num_best == 1 else "ambiguous"
+    return best
 
-    lines = []
-    lines.append("=== SCAN RESULT ===")
-    lines.append("")
-    lines.append("Color label 3x3:")
-    lines.append(pretty_matrix(label_mat))
-    lines.append("")
-    lines.append("Object state 3x3:")
-    lines.append(pretty_matrix([[state_char(x) for x in row] for row in obj_mat]))
-    lines.append("")
-    lines.append("Letters 3x3:")
-    lines.append(pretty_matrix(letters))
-    lines.append("")
-    lines.append("letters_row: " + ",".join(letters_row))
-    lines.append(f"known_neighbors: {known_neighbors}/8")
-    lines.append("")
+# ============================================================
+# CAPTURE ONE HEADING
+# ============================================================
 
-    print("=== SCAN OVER ===")
-    print("letters_row:", ",".join(letters_row))
-    print(f"known_neighbors: {known_neighbors}/8")
+def capture_heading(cap, heading):
+    start = time.time()
+    frame_count = 0
 
-    if matches:
-        strict = [m for m in matches if m["matches"] == 8 and m["known"] == 8]
-        if len(strict) == 1:
-            print("Unique strict match found:")
-            print(strict[0])
-            lines.append("Unique strict match found:")
-            lines.append(str(strict[0]))
+    slot_votes = [Counter(), Counter(), Counter()]
+    last_labels = ["", "", ""]
+
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            continue
+
+        frame = cv2.resize(frame, (VIEW_WIDTH, VIEW_HEIGHT))
+
+        boxes = roi_slots(frame)
+
+        if frame_count % FRAME_SAMPLE_GAP == 0:
+            current_labels = []
+
+            for i, (x0, y0, x1, y1) in enumerate(boxes):
+                crop = frame[y0:y1, x0:x1]
+                label, conf = predict_color(crop, CONF_THRESH)
+                slot_votes[i][label] += 1
+                current_labels.append(f"{label[:1]} {conf:.2f}")
+
+            last_labels = current_labels
+
+        shown = draw_roi_slots(frame, last_labels)
+
+        elapsed = time.time() - start
+        remain = max(0.0, CAPTURE_SECONDS - elapsed)
+
+        cv2.putText(shown, f"Heading: {heading}", (20, 35),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 255), 2)
+        cv2.putText(shown, f"Capturing... {remain:.1f}s", (20, 75),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
+        cv2.putText(shown, "Press Q to quit", (20, 115),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 200, 255), 2)
+
+        cv2.imshow("Color Grid Detection", shown)
+
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord('q'):
+            return None
+
+        if elapsed >= CAPTURE_SECONDS:
+            break
+
+        frame_count += 1
+
+    final_labels = []
+    for i in range(3):
+        if not slot_votes[i]:
+            final_labels.append("UNKNOWN")
         else:
-            print("Best partial match(es):")
-            top = matches[:10]
-            for i, m in enumerate(top, start=1):
-                msg = (
-                    f"{i}. center=(Row{m['center_row']}, Col{m['center_col']}) "
-                    f"rot={m['rot_deg']} matches={m['matches']}/{m['known']}"
-                )
-                print(msg)
-                lines.append(msg)
-    else:
-        print("No match candidates found.")
-        lines.append("No match candidates found.")
+            final_labels.append(slot_votes[i].most_common(1)[0][0])
 
-    lines.append("")
-    lines.append("Per-heading observations:")
-    for heading, c3, o3, od in all_heading_debug:
-        lines.append(f"{heading}: colors={c3} objs={[state_char(x) for x in o3]} debug={od}")
+    return final_labels
 
-    out_text = "\n".join(lines)
-    save_result_text(OUTPUT_TXT_PATH, out_text)
-    print("\nSaved result file:", OUTPUT_TXT_PATH)
+# ============================================================
+# MAIN
+# ============================================================
+
+def main():
+    cap = cv2.VideoCapture(CAM_INDEX)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, VIEW_WIDTH)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, VIEW_HEIGHT)
+
+    if not cap.isOpened():
+        print("ERROR: Could not open camera.")
+        return
+
+    local3 = empty_local_grid()
+
+    print("\n===================================")
+    print("COLOR-ONLY GRID DETECTION + MAPPING")
+    print("===================================")
+    print("Instructions:")
+    print("1. Put robot/camera facing FRONT view")
+    print("2. Press C to start FRONT capture")
+    print("3. Then rotate camera/robot clockwise and repeat")
+    print("4. Order must be: FRONT -> RIGHT -> BACK -> LEFT")
+    print("5. Press Q anytime to quit\n")
+
+    step = 0
+
+    try:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                continue
+
+            frame = cv2.resize(frame, (VIEW_WIDTH, VIEW_HEIGHT))
+            preview = draw_roi_slots(frame)
+
+            cv2.putText(preview, f"Ready for: {HEADING_SEQUENCE[step]}", (20, 35),
+                        cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 255), 2)
+            cv2.putText(preview, "Press C to capture this heading", (20, 75),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+            cv2.putText(preview, "Press M to map now | Q to quit", (20, 115),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+
+            cv2.imshow("Color Grid Detection", preview)
+            key = cv2.waitKey(1) & 0xFF
+
+            if key == ord('q'):
+                break
+
+            elif key == ord('c'):
+                heading = HEADING_SEQUENCE[step]
+                result = capture_heading(cap, heading)
+
+                if result is None:
+                    break
+
+                coords = HEADING_TO_CELLS[heading]
+
+                for i, (dx, dy) in enumerate(coords):
+                    rr = 1 - dy
+                    cc = 1 + dx
+                    label = result[i]
+                    ch = LABEL_TO_CHAR.get(label, "?")
+                    local3[rr][cc] = ch
+
+                print(f"\nCaptured {heading}: {result}")
+                print("\nCurrent local 3x3 grid:")
+                print(pretty_matrix(local3))
+
+                step += 1
+                if step >= 4:
+                    print("\nAll 4 headings captured. Press M to map, or Q to quit.")
+                    step = 0
+
+            elif key == ord('m'):
+                print("\nFinal local 3x3 grid:")
+                print(pretty_matrix(local3))
+
+                match = find_best_match(local3)
+
+                if match is None:
+                    print("\nNo valid match found in BIG_GRID.")
+                else:
+                    print("\nMATCH RESULT")
+                    print("-----------------------------")
+                    print(f"match_type          = {match['match_type']}")
+                    print(f"center_row          = {match['center_row']}")
+                    print(f"center_col          = {match['center_col']}")
+                    print(f"rotation_ccw_deg    = {match['rotation_ccw_deg']}")
+                    print(f"flipped             = {match['flipped']}")
+                    print(f"score               = {match['matched']}/{match['known']}")
+                    print("\nWindow used:")
+                    print(pretty_matrix(match["window"]))
+
+                    print("\nLocal grid after transform used in match:")
+                    print(pretty_matrix(match["local_used"]))
+
+                    # reset for a new scan
+                    local3 = empty_local_grid()
+                    print("\nLocal grid reset for next run.")
+
+    finally:
+        cap.release()
+        cv2.destroyAllWindows()
 
 if __name__ == "__main__":
     main()
