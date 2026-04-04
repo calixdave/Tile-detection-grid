@@ -26,12 +26,12 @@ os.makedirs(ARUCO_DEBUG_TMP_DIR, exist_ok=True)
 
 def dbg(tag, *parts):
     if DEBUG_MODE:
-        print(f"DEBUG {tag}:", *parts, flush=True)
+        print(f"DEBUG {tag}: - grid_program_pi_runtime_still_capture_fixed_v2.py:29", *parts, flush=True)
 
 
 def dbg_exc(tag):
     if DEBUG_MODE:
-        print(f"DEBUG {tag}: EXCEPTION", flush=True)
+        print(f"DEBUG {tag}: EXCEPTION - grid_program_pi_runtime_still_capture_fixed_v2.py:34", flush=True)
         traceback.print_exc()
         sys.stdout.flush()
 
@@ -293,7 +293,7 @@ def state_char(s):
 # Model loading / validation
 # =============================================================================
 def load_model_bundle(model_path):
-    print("Loading model bundle from:", model_path, flush=True)
+    print("Loading model bundle from: - grid_program_pi_runtime_still_capture_fixed_v2.py:296", model_path, flush=True)
     dbg("A", "enter load_model_bundle")
 
     bundle = joblib.load(model_path)
@@ -302,7 +302,7 @@ def load_model_bundle(model_path):
     if not isinstance(bundle, dict):
         raise RuntimeError("Expected joblib bundle dict with keys 'model' and 'classes'.")
 
-    print("Bundle keys:", list(bundle.keys()), flush=True)
+    print("Bundle keys: - grid_program_pi_runtime_still_capture_fixed_v2.py:305", list(bundle.keys()), flush=True)
     dbg("C", "bundle keys ok")
 
     if "model" not in bundle:
@@ -340,11 +340,11 @@ def load_model_bundle(model_path):
             expected_features = None
     dbg("F", "expected_features", expected_features)
 
-    print("Classifier type:", type(clf), flush=True)
-    print("Loaded model classes:", classes, flush=True)
-    print("Has predict:", hasattr(clf, "predict"), flush=True)
-    print("Has predict_proba:", hasattr(clf, "predict_proba"), flush=True)
-    print("Expected features:", expected_features, flush=True)
+    print("Classifier type: - grid_program_pi_runtime_still_capture_fixed_v2.py:343", type(clf), flush=True)
+    print("Loaded model classes: - grid_program_pi_runtime_still_capture_fixed_v2.py:344", classes, flush=True)
+    print("Has predict: - grid_program_pi_runtime_still_capture_fixed_v2.py:345", hasattr(clf, "predict"), flush=True)
+    print("Has predict_proba: - grid_program_pi_runtime_still_capture_fixed_v2.py:346", hasattr(clf, "predict_proba"), flush=True)
+    print("Expected features: - grid_program_pi_runtime_still_capture_fixed_v2.py:347", expected_features, flush=True)
 
     test_cap = None
     try:
@@ -1100,14 +1100,14 @@ def save_scan_result_txt(path, letters_row, final_state_mat, strict, best, known
 # MAIN
 # =============================================================================
 def main():
-    print("SCRIPT FILE:", __file__)
-    print("HOME_DIR:", HOME_DIR)
-    print("BASE_DIR:", BASE_DIR)
-    print("MODEL_PATH:", MODEL_PATH)
-    print("OUTPUT_TXT_PATH:", OUTPUT_TXT_PATH)
+    print("SCRIPT FILE: - grid_program_pi_runtime_still_capture_fixed_v2.py:1103", __file__)
+    print("HOME_DIR: - grid_program_pi_runtime_still_capture_fixed_v2.py:1104", HOME_DIR)
+    print("BASE_DIR: - grid_program_pi_runtime_still_capture_fixed_v2.py:1105", BASE_DIR)
+    print("MODEL_PATH: - grid_program_pi_runtime_still_capture_fixed_v2.py:1106", MODEL_PATH)
+    print("OUTPUT_TXT_PATH: - grid_program_pi_runtime_still_capture_fixed_v2.py:1107", OUTPUT_TXT_PATH)
 
     if not os.path.exists(MODEL_PATH):
-        print("ERROR: tile_color_model.joblib not found:", MODEL_PATH)
+        print("ERROR: tile_color_model.joblib not found: - grid_program_pi_runtime_still_capture_fixed_v2.py:1110", MODEL_PATH)
         return
 
     dbg("CF", "before load_model_bundle")
@@ -1115,41 +1115,43 @@ def main():
         clf, classes, expected_features = load_model_bundle(MODEL_PATH)
         dbg("CG", "after load_model_bundle")
     except Exception as e:
-        print("ERROR while loading model bundle:", repr(e))
+        print("ERROR while loading model bundle: - grid_program_pi_runtime_still_capture_fixed_v2.py:1118", repr(e))
         return
 
     dbg("CH", "before init_aruco")
     aruco_detector, aruco_legacy = init_aruco()
     dbg("CI", "after init_aruco")
-    print("Aruco enabled?", (aruco_detector is not None or aruco_legacy is not None))
-    print("Aruco dictionary:", ARUCO_DICT_NAME)
-    print("TARGET IDs:", TARGET_IDS, " OBSTACLE IDs:", OBSTACLE_IDS)
+    print("Aruco enabled? - grid_program_pi_runtime_still_capture_fixed_v2.py:1124", (aruco_detector is not None or aruco_legacy is not None))
+    print("Aruco dictionary: - grid_program_pi_runtime_still_capture_fixed_v2.py:1125", ARUCO_DICT_NAME)
+    print("TARGET IDs: - grid_program_pi_runtime_still_capture_fixed_v2.py:1126", TARGET_IDS, " OBSTACLE IDs:", OBSTACLE_IDS)
 
     dbg("CJ", "before open_camera in main")
     cap = open_camera(CAMERA_INDEX)
     dbg("CK", "after open_camera in main", "isOpened=", cap.isOpened() if cap else None)
     if not cap.isOpened():
-        print("ERROR: Cannot open camera.")
+        print("ERROR: Cannot open camera. - grid_program_pi_runtime_still_capture_fixed_v2.py:1132")
         return
 
     color_grid = VoteGrid3x3Labels()
     raw_object_grid = VoteGrid3x3States()
 
-    print("\nStill-capture scan mode")
-    print("No live preview windows are used.")
-    print(f"Camera frame: {CAMERA_FRAME_WIDTH}x{CAMERA_FRAME_HEIGHT}")
-    print(f"Processing width: {PROCESS_WIDTH}")\n    print(f"Frames captured per heading: {CAPTURE_FRAMES_PER_HEADING}")
-    print(f"Center crop enabled: {USE_CENTER_CROP}  fraction={CENTER_CROP_FRAC}")
-    print("\nYou can start the 4-view scan from ANY robot-relative side.")
-    print("Choose which robot-relative side you will scan first: FRONT / RIGHT / BACK / LEFT")
-    print("Then choose whether each next scan turns CW or CCW around the robot.")\n    print("After you press Enter, the program grabs a short still-frame burst and votes the result.")
-    print("Type q then Enter to quit.\n")
+    print("\nStillcapture scan mode - grid_program_pi_runtime_still_capture_fixed_v2.py:1138")
+    print("No live preview windows are used. - grid_program_pi_runtime_still_capture_fixed_v2.py:1139")
+    print(f"Camera frame: {CAMERA_FRAME_WIDTH}x{CAMERA_FRAME_HEIGHT} - grid_program_pi_runtime_still_capture_fixed_v2.py:1140")
+    print(f"Processing width: {PROCESS_WIDTH} - grid_program_pi_runtime_still_capture_fixed_v2.py:1141")
+    print(f"Frames captured per heading: {CAPTURE_FRAMES_PER_HEADING} - grid_program_pi_runtime_still_capture_fixed_v2.py:1142")
+    print(f"Center crop enabled: {USE_CENTER_CROP}  fraction={CENTER_CROP_FRAC} - grid_program_pi_runtime_still_capture_fixed_v2.py:1143")
+    print("\nYou can start the 4view scan from ANY robotrelative side. - grid_program_pi_runtime_still_capture_fixed_v2.py:1144")
+    print("Choose which robotrelative side you will scan first: FRONT / RIGHT / BACK / LEFT - grid_program_pi_runtime_still_capture_fixed_v2.py:1145")
+    print("Then choose whether each next scan turns CW or CCW around the robot. - grid_program_pi_runtime_still_capture_fixed_v2.py:1146")
+    print("After you press Enter, the program grabs a short stillframe burst and votes the result. - grid_program_pi_runtime_still_capture_fixed_v2.py:1147")
+    print("Type q then Enter to quit.\n - grid_program_pi_runtime_still_capture_fixed_v2.py:1148")
 
     dbg("CL", "before start_local prompt loop")
     while True:
         start_local_in = input("Start local side [front/right/back/left] (default front): ").strip()
         if start_local_in.lower() == "q":
-            print("Quit.")
+            print("Quit. - grid_program_pi_runtime_still_capture_fixed_v2.py:1154")
             cap.release()
             return
         if start_local_in == "":
@@ -1157,26 +1159,26 @@ def main():
         start_local = normalize_local_direction_name(start_local_in)
         if start_local is not None:
             break
-        print("Invalid choice. Try again.")
+        print("Invalid choice. Try again. - grid_program_pi_runtime_still_capture_fixed_v2.py:1162")
 
     dbg("CM", "before sweep prompt loop")
     while True:
         sweep_dir = input("Sweep direction [cw/ccw] (default cw): ").strip().lower()
         if sweep_dir == "q":
-            print("Quit.")
+            print("Quit. - grid_program_pi_runtime_still_capture_fixed_v2.py:1168")
             cap.release()
             return
         if sweep_dir == "":
             sweep_dir = "cw"
         if sweep_dir in ("cw", "ccw"):
             break
-        print("Invalid sweep. Try again.")
+        print("Invalid sweep. Try again. - grid_program_pi_runtime_still_capture_fixed_v2.py:1175")
 
     dbg("CN", "before build_scan_sequence", start_local, sweep_dir)
     scan_sequence = build_scan_sequence(start_local, sweep_dir)
     dbg("CO", "after build_scan_sequence", scan_sequence)
-    print("\nPlanned local scan order:", " -> ".join(scan_sequence))
-    print("Example meaning: these are ROBOT-relative sides, not map directions.\n")
+    print("\nPlanned local scan order: - grid_program_pi_runtime_still_capture_fixed_v2.py:1180", " -> ".join(scan_sequence))
+    print("Example meaning: these are ROBOTrelative sides, not map directions.\n - grid_program_pi_runtime_still_capture_fixed_v2.py:1181")
 
     heading_index = 0
     dbg("CP", "before heading loop")
@@ -1185,31 +1187,31 @@ def main():
         cmd = input(f"Point camera to robot {heading_name}. Press Enter to scan: ").strip().lower()
 
         if cmd == "q":
-            print("Quit.")
+            print("Quit. - grid_program_pi_runtime_still_capture_fixed_v2.py:1190")
             cap.release()
             return
         if cmd == "r":
             color_grid = VoteGrid3x3Labels()
             raw_object_grid = VoteGrid3x3States()
             heading_index = 0
-            print("\n=== Scan reset ===\n")
+            print("\n=== Scan reset ===\n - grid_program_pi_runtime_still_capture_fixed_v2.py:1197")
             continue
 
         dbg("CQ", "about to capture heading", heading_name)
-        print(f"\n=== Capturing robot-local side: {heading_name} ===")
+        print(f"\n=== Capturing robotlocal side: {heading_name} === - grid_program_pi_runtime_still_capture_fixed_v2.py:1201")
         t0 = time.time()
         dbg("CR", "before capture_heading call")
         colors_3, objs_3, used_frames = capture_heading(
             cap, clf, classes, expected_features, aruco_detector, aruco_legacy,
-            seconds=HEADING_CAPTURE_SECONDS,
+            frames_per_heading=CAPTURE_FRAMES_PER_HEADING,
         )
         dt = time.time() - t0
         dbg("CS", "after capture_heading call", colors_3, objs_3, used_frames, round(dt, 3))
 
-        print(f"Used frames: {used_frames}")
-        print(f"Elapsed: {dt:.2f} s")
-        print(f"Observed {heading_name} colors (L>R): {colors_3}")
-        print(f"Observed {heading_name} raw objects (L>R): {[state_char(s) for s in objs_3]}")
+        print(f"Used frames: {used_frames} - grid_program_pi_runtime_still_capture_fixed_v2.py:1211")
+        print(f"Elapsed: {dt:.2f} s - grid_program_pi_runtime_still_capture_fixed_v2.py:1212")
+        print(f"Observed {heading_name} colors (L>R): {colors_3} - grid_program_pi_runtime_still_capture_fixed_v2.py:1213")
+        print(f"Observed {heading_name} raw objects (L>R): {[state_char(s) for s in objs_3]} - grid_program_pi_runtime_still_capture_fixed_v2.py:1214")
 
         cells = HEADING_TO_CELLS[heading_name]
         for tlabel, raw_st, (gx, gy) in zip(colors_3, objs_3, cells):
@@ -1217,7 +1219,7 @@ def main():
             raw_object_grid.add(gx, gy, raw_st)
 
         heading_index += 1
-        print(f"Scan step {heading_index}/4 done.\n")
+        print(f"Scan step {heading_index}/4 done.\n - grid_program_pi_runtime_still_capture_fixed_v2.py:1222")
 
     dbg("CT", "before final matrix build")
     final_color_mat = color_grid.matrix()
@@ -1231,9 +1233,9 @@ def main():
     dbg("CW", "letters row", letters_row)
     known = count_known_neighbors(small_letters)
 
-    print("\n=== SCAN OVER ===")
-    print("letters_row:", ",".join(letters_row))
-    print("known neighbors:", f"{known}/8")
+    print("\n=== SCAN OVER === - grid_program_pi_runtime_still_capture_fixed_v2.py:1236")
+    print("letters_row: - grid_program_pi_runtime_still_capture_fixed_v2.py:1237", ",".join(letters_row))
+    print("known neighbors: - grid_program_pi_runtime_still_capture_fixed_v2.py:1238", f"{known}/8")
 
     dbg("CX", "before find_locations", "known=", known)
     if known >= MIN_KNOWN_NEIGHBORS:
@@ -1241,33 +1243,33 @@ def main():
         dbg("CY", "after find_locations", strict, best)
     else:
         strict, best = [], []
-        print(f"Not enough known neighbors for reliable 9x10 match (need >= {MIN_KNOWN_NEIGHBORS}).")
+        print(f"Not enough known neighbors for reliable 9x10 match (need >= {MIN_KNOWN_NEIGHBORS}). - grid_program_pi_runtime_still_capture_fixed_v2.py:1246")
 
     if strict and len(strict) == 1:
         r, c, deg, flipped, m, k = strict[0]
         facing_map = rotation_deg_to_map_facing(deg)
         moves = movement_translation_table(facing_map)
-        print(f"UNIQUE STRICT MATCH center=(Row={r+1}, Col={c+1})")
-        print(f"rotation_ccw_deg={deg}")
-        print(f"front_direction={rotation_deg_to_front_label(deg)}")
-        print(f"robot_facing_map={facing_map}")
-        print(f"score={m}/{k}  flipped={flipped}")
-        print("\nMap command > robot should do:")
-        print(f"map UP    > {moves['UP']}")
-        print(f"map RIGHT > {moves['RIGHT']}")
-        print(f"map DOWN  > {moves['DOWN']}")
-        print(f"map LEFT  > {moves['LEFT']}")
+        print(f"UNIQUE STRICT MATCH center=(Row={r+1}, Col={c+1}) - grid_program_pi_runtime_still_capture_fixed_v2.py:1252")
+        print(f"rotation_ccw_deg={deg} - grid_program_pi_runtime_still_capture_fixed_v2.py:1253")
+        print(f"front_direction={rotation_deg_to_front_label(deg)} - grid_program_pi_runtime_still_capture_fixed_v2.py:1254")
+        print(f"robot_facing_map={facing_map} - grid_program_pi_runtime_still_capture_fixed_v2.py:1255")
+        print(f"score={m}/{k}  flipped={flipped} - grid_program_pi_runtime_still_capture_fixed_v2.py:1256")
+        print("\nMap command > robot should do: - grid_program_pi_runtime_still_capture_fixed_v2.py:1257")
+        print(f"map UP    > {moves['UP']} - grid_program_pi_runtime_still_capture_fixed_v2.py:1258")
+        print(f"map RIGHT > {moves['RIGHT']} - grid_program_pi_runtime_still_capture_fixed_v2.py:1259")
+        print(f"map DOWN  > {moves['DOWN']} - grid_program_pi_runtime_still_capture_fixed_v2.py:1260")
+        print(f"map LEFT  > {moves['LEFT']} - grid_program_pi_runtime_still_capture_fixed_v2.py:1261")
     elif strict:
-        print(f"MULTIPLE STRICT MATCHES ({len(strict)})")
+        print(f"MULTIPLE STRICT MATCHES ({len(strict)}) - grid_program_pi_runtime_still_capture_fixed_v2.py:1263")
         for idx, (r, c, deg, flipped, m, k) in enumerate(strict[:10], start=1):
-            print(f"{idx}. center=(Row={r+1}, Col={c+1}) rot={deg} flipped={flipped} ({m}/{k})")
+            print(f"{idx}. center=(Row={r+1}, Col={c+1}) rot={deg} flipped={flipped} ({m}/{k}) - grid_program_pi_runtime_still_capture_fixed_v2.py:1265")
     elif best:
-        print("No strict match.")
-        print("Best partial match(es):")
+        print("No strict match. - grid_program_pi_runtime_still_capture_fixed_v2.py:1267")
+        print("Best partial match(es): - grid_program_pi_runtime_still_capture_fixed_v2.py:1268")
         for idx, (r, c, deg, flipped, m, k) in enumerate(best[:10], start=1):
-            print(f"{idx}. center=(Row={r+1}, Col={c+1}) rot={deg} flipped={flipped} ({m}/{k})")
+            print(f"{idx}. center=(Row={r+1}, Col={c+1}) rot={deg} flipped={flipped} ({m}/{k}) - grid_program_pi_runtime_still_capture_fixed_v2.py:1270")
     else:
-        print("match=none")
+        print("match=none - grid_program_pi_runtime_still_capture_fixed_v2.py:1272")
 
     try:
         save_scan_result_txt(
@@ -1280,7 +1282,7 @@ def main():
             start_local,
             sweep_dir,
         )
-        print("Saved result file:", OUTPUT_TXT_PATH)
+        print("Saved result file: - grid_program_pi_runtime_still_capture_fixed_v2.py:1285", OUTPUT_TXT_PATH)
     except Exception:
         dbg_exc("CZ")
 
@@ -1291,16 +1293,16 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\nInterrupted by user.")
+        print("\nInterrupted by user. - grid_program_pi_runtime_still_capture_fixed_v2.py:1296")
     except Exception:
         dbg_exc("MAIN")
         raise
 
 def aruco_probe_once(image_path, result_path):
     if ARUCO_PROBE_VERBOSE:
-        print("ARUCO PROBE: start", flush=True)
-        print("ARUCO PROBE image_path:", image_path, flush=True)
-        print("ARUCO PROBE result_path:", result_path, flush=True)
+        print("ARUCO PROBE: start - grid_program_pi_runtime_still_capture_fixed_v2.py:1303", flush=True)
+        print("ARUCO PROBE image_path: - grid_program_pi_runtime_still_capture_fixed_v2.py:1304", image_path, flush=True)
+        print("ARUCO PROBE result_path: - grid_program_pi_runtime_still_capture_fixed_v2.py:1305", result_path, flush=True)
 
     if not hasattr(cv2, "aruco"):
         Path(result_path).write_text(json.dumps({"ids": None, "corners_count": 0, "error": "cv2.aruco missing"}))
@@ -1308,41 +1310,41 @@ def aruco_probe_once(image_path, result_path):
 
     img = cv2.imread(image_path, cv2.IMREAD_GRAYSCALE)
     if ARUCO_PROBE_VERBOSE:
-        print("ARUCO PROBE read image:", None if img is None else img.shape, flush=True)
+        print("ARUCO PROBE read image: - grid_program_pi_runtime_still_capture_fixed_v2.py:1313", None if img is None else img.shape, flush=True)
     if img is None:
         Path(result_path).write_text(json.dumps({"ids": None, "corners_count": 0, "error": "image read failed"}))
         return 2
 
     dkey = _aruco_dict_constant(ARUCO_DICT_NAME)
     if ARUCO_PROBE_VERBOSE:
-        print("ARUCO PROBE dict const:", dkey, flush=True)
+        print("ARUCO PROBE dict const: - grid_program_pi_runtime_still_capture_fixed_v2.py:1320", dkey, flush=True)
     if dkey is None:
         Path(result_path).write_text(json.dumps({"ids": None, "corners_count": 0, "error": "dict const missing"}))
         return 3
 
     if hasattr(cv2.aruco, "getPredefinedDictionary"):
         if ARUCO_PROBE_VERBOSE:
-            print("ARUCO PROBE before getPredefinedDictionary", flush=True)
+            print("ARUCO PROBE before getPredefinedDictionary - grid_program_pi_runtime_still_capture_fixed_v2.py:1327", flush=True)
         aruco_dict = cv2.aruco.getPredefinedDictionary(dkey)
     else:
         if ARUCO_PROBE_VERBOSE:
-            print("ARUCO PROBE before Dictionary_get", flush=True)
+            print("ARUCO PROBE before Dictionary_get - grid_program_pi_runtime_still_capture_fixed_v2.py:1331", flush=True)
         aruco_dict = cv2.aruco.Dictionary_get(dkey)
     if ARUCO_PROBE_VERBOSE:
-        print("ARUCO PROBE after dictionary", flush=True)
+        print("ARUCO PROBE after dictionary - grid_program_pi_runtime_still_capture_fixed_v2.py:1334", flush=True)
 
     # Try the least risky call first: no parameters argument
     if ARUCO_PROBE_VERBOSE:
-        print("ARUCO PROBE before detectMarkers no-params", flush=True)
+        print("ARUCO PROBE before detectMarkers noparams - grid_program_pi_runtime_still_capture_fixed_v2.py:1338", flush=True)
     corners, ids, _rej = cv2.aruco.detectMarkers(img, aruco_dict)
     if ARUCO_PROBE_VERBOSE:
-        print("ARUCO PROBE after detectMarkers no-params", flush=True)
+        print("ARUCO PROBE after detectMarkers noparams - grid_program_pi_runtime_still_capture_fixed_v2.py:1341", flush=True)
 
     ids_out = None if ids is None else [int(x) for x in ids.flatten().tolist()]
     payload = {"ids": ids_out, "corners_count": len(corners)}
     Path(result_path).write_text(json.dumps(payload))
     if ARUCO_PROBE_VERBOSE:
-        print("ARUCO PROBE wrote payload:", payload, flush=True)
+        print("ARUCO PROBE wrote payload: - grid_program_pi_runtime_still_capture_fixed_v2.py:1347", payload, flush=True)
     return 0
 
 
