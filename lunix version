@@ -312,7 +312,7 @@ def load_model_bundle(model_path):
     print("DEBUG A: before camera open")
     cap = cv2.VideoCapture(0)
     print("DEBUG B: after camera open")
-
+    
     print("DEBUG C: before cap.isOpened()")
     print("cap opened:", cap.isOpened())
     print("DEBUG D: after cap.isOpened()")
@@ -324,26 +324,24 @@ def load_model_bundle(model_path):
 
     if ret and frame is not None:
     print("DEBUG G: frame shape =", frame.shape)
-else:
-    print("DEBUG G: frame is invalid")
+    else:
+        print("DEBUG G: frame invalid")
 
     print("DEBUG H: before resize")
     if ret and frame is not None:
-    test = cv2.resize(frame, (320, 240))
-    print("DEBUG I: after resize")
+        test = cv2.resize(frame, (320, 240))
+        print("DEBUG I: after resize")
 
-print("DEBUG J: before imshow")
-if ret and frame is not None:
-    cv2.imshow("test", test)
-    print("DEBUG K: after imshow")
-    cv2.waitKey(1)
-    print("DEBUG L: after waitKey")
+    print("DEBUG J: before imwrite")
+    if ret and frame is not None:
+    ok = cv2.imwrite("/home/ucanlab/Downloads/test_frame.jpg", test)
+        print("DEBUG K: after imwrite, saved =", ok)
 
-cap.release()
-cv2.destroyAllWindows()
-print("DEBUG M: end of camera test")
+    cap.release()
+    print("DEBUG L: after release")
+    print("DEBUG M: end")
 
-    return clf, classes, expected_features
+        return clf, classes, expected_features
 
 
 # =============================================================================
