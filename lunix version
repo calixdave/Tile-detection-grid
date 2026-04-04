@@ -12,6 +12,7 @@ from collections import defaultdict, Counter
 # - no live preview loop
 # - Linux-safe paths
 # - Pi-safe camera backend
+# - safer model-bundle loading / validation
 # =============================================================================
 
 # ------------------------------
@@ -256,6 +257,63 @@ def state_char(s):
 
 
 # =============================================================================
+# Model loading / validation
+# =============================================================================
+def load_model_bundle(model_path):
+    print("Loading model bundle from:", model_path)
+    bundle = joblib.load(model_path)
+
+    if not isinstance(bundle, dict):
+        raise RuntimeError(
+            "Expected tile_color_model.joblib to contain a dict bundle with keys "
+            "'model' and 'classes'."
+        )
+
+    print("Bundle keys:", list(bundle.keys()))
+
+    if "model" not in bundle:
+        raise RuntimeError("Model bundle is missing key: 'model'")
+    if "classes" not in bundle:
+        raise RuntimeError("Model bundle is missing key: 'classes'")
+
+    clf = bundle["model"]
+    classes = bundle["classes"]
+
+    if clf is None:
+        raise RuntimeError("Loaded classifier is None")
+
+    if not hasattr(clf, "predict"):
+        raise RuntimeError("Loaded classifier has no .predict()")
+    if not hasattr(clf, "predict_proba"):
+        raise RuntimeError("Loaded classifier has no .predict_proba()")
+
+    if not isinstance(classes, (list, tuple, np.ndarray)):
+        raise RuntimeError("Loaded classes object is not a list/tuple/ndarray")
+
+    classes = [str(c).upper() for c in classes]
+
+    expected_features = None
+    if hasattr(clf, "support_vectors_"):
+        try:
+            expected_features = int(clf.support_vectors_.shape[1])
+        except Exception:
+            expected_features = None
+    elif hasattr(clf, "n_features_in_"):
+        try:
+            expected_features = int(clf.n_features_in_)
+        except Exception:
+            expected_features = None
+
+    print("Classifier type:", type(clf))
+    print("Loaded model classes:", classes)
+    print("Has predict:", hasattr(clf, "predict"))
+    print("Has predict_proba:", hasattr(clf, "predict_proba"))
+    print("Expected features:", expected_features)
+
+    return clf, classes, expected_features
+
+
+# =============================================================================
 # Color model features / unknown rejection
 # =============================================================================
 def region_features(region_bgr):
@@ -268,11 +326,11 @@ def region_features(region_bgr):
 
     feats = []
     for arr in (lab, hsv):
-        flat = arr.reshape(-1, 3).astype(np.float32)
+        flat = arr.reshape(-1, 3).astype(np.float64)
         feats.extend(flat.mean(axis=0).tolist())
         feats.extend(flat.std(axis=0).tolist())
 
-    return np.array(feats, dtype=np.float32).reshape(1, -1)
+    return np.array(feats, dtype=np.float64).reshape(1, -1)
 
 
 def reject_as_unknown(region_bgr):
@@ -296,7 +354,7 @@ def reject_as_unknown(region_bgr):
     return False
 
 
-def predict_region_label_conf(region_bgr, clf, classes):
+def predict_region_label_conf(region_bgr, clf, classes, expected_features):
     if reject_as_unknown(region_bgr):
         return "UNK", 0.0
 
@@ -304,7 +362,22 @@ def predict_region_label_conf(region_bgr, clf, classes):
     if feats is None:
         return "UNK", 0.0
 
-    probs = clf.predict_proba(feats)[0]
+    if feats.ndim != 2:
+        feats = feats.reshape(1, -1)
+
+    if expected_features is not None and feats.shape[1] != expected_features:
+        print(
+            f"WARNING: feature count mismatch. got {feats.shape[1]}, "
+            f"expected {expected_features}. Returning UNK."
+        )
+        return "UNK", 0.0
+
+    try:
+        probs = clf.predict_proba(feats)[0]
+    except Exception as e:
+        print("WARNING: predict_proba failed:", repr(e))
+        return "UNK", 0.0
+
     order = np.argsort(probs)[::-1]
 
     k1 = int(order[0])
@@ -346,14 +419,14 @@ def get_color_patches(slot_bgr):
     return [p for p in patches if p is not None and p.size != 0]
 
 
-def predict_slot_color_multiview(slot_bgr, clf, classes):
+def predict_slot_color_multiview(slot_bgr, clf, classes, expected_features):
     patches = get_color_patches(slot_bgr)
 
     weighted = defaultdict(float)
     hits = Counter()
 
     for p in patches:
-        lab, conf = predict_region_label_conf(p, clf, classes)
+        lab, conf = predict_region_label_conf(p, clf, classes, expected_features)
         if lab != "UNK" and conf >= PATCH_CONF_MIN:
             weighted[lab] += conf
             hits[lab] += 1
@@ -365,7 +438,7 @@ def predict_slot_color_multiview(slot_bgr, clf, classes):
         if hits[best_lab] >= PATCH_MIN_ACCEPTS and frac >= SLOT_VOTE_FRACTION_MIN:
             return best_lab, frac
 
-    lab_full, conf_full = predict_region_label_conf(slot_bgr, clf, classes)
+    lab_full, conf_full = predict_region_label_conf(slot_bgr, clf, classes, expected_features)
     if lab_full != "UNK" and conf_full >= CONF_THRESH:
         return lab_full, conf_full
 
@@ -505,7 +578,7 @@ class VoteGrid3x3States:
 # =============================================================================
 # Detection helpers
 # =============================================================================
-def detect_three_color_slots(frame_bgr, clf, classes):
+def detect_three_color_slots(frame_bgr, clf, classes, expected_features):
     _, w = frame_bgr.shape[:2]
     y1, y2 = get_front_roi(frame_bgr)
     slots = split_into_slots(w, y1, y2, SLOT_PAD_X_FRAC_COLOR, SLOT_PAD_Y_FRAC_COLOR)
@@ -518,7 +591,7 @@ def detect_three_color_slots(frame_bgr, clf, classes):
             labels.append("UNK")
             confs.append(0.0)
             continue
-        lab, conf = predict_slot_color_multiview(roi, clf, classes)
+        lab, conf = predict_slot_color_multiview(roi, clf, classes, expected_features)
         labels.append(lab)
         confs.append(conf)
     return labels, confs
@@ -577,7 +650,7 @@ def detect_three_object_slots(frame_bgr, aruco_detector, aruco_legacy):
 # =============================================================================
 # Capture one heading using one shared loop for both color + object
 # =============================================================================
-def capture_heading(cap, clf, classes, aruco_detector, aruco_legacy, seconds=HEADING_CAPTURE_SECONDS):
+def capture_heading(cap, clf, classes, expected_features, aruco_detector, aruco_legacy, seconds=HEADING_CAPTURE_SECONDS):
     color_votes = [Counter(), Counter(), Counter()]
     object_votes = [Counter(), Counter(), Counter()]
 
@@ -597,7 +670,7 @@ def capture_heading(cap, clf, classes, aruco_detector, aruco_legacy, seconds=HEA
         frame = prepare_frame(frame)
         used_frames += 1
 
-        labels, _ = detect_three_color_slots(frame, clf, classes)
+        labels, _ = detect_three_color_slots(frame, clf, classes, expected_features)
         obj_states, slot_ids = detect_three_object_slots(frame, aruco_detector, aruco_legacy)
 
         for i in range(3):
@@ -890,10 +963,11 @@ def main():
         print("ERROR: tile_color_model.joblib not found:", MODEL_PATH)
         return
 
-    pack = joblib.load(MODEL_PATH)
-    clf = pack["model"]
-    classes = pack["classes"]
-    print("Loaded model classes:", classes)
+    try:
+        clf, classes, expected_features = load_model_bundle(MODEL_PATH)
+    except Exception as e:
+        print("ERROR while loading model bundle:", repr(e))
+        return
 
     aruco_detector, aruco_legacy = init_aruco()
     print("Aruco enabled?", (aruco_detector is not None or aruco_legacy is not None))
@@ -969,7 +1043,7 @@ def main():
         print(f"\n=== Capturing robot-local side: {heading_name} ===")
         t0 = time.time()
         colors_3, objs_3, used_frames = capture_heading(
-            cap, clf, classes, aruco_detector, aruco_legacy, seconds=HEADING_CAPTURE_SECONDS
+            cap, clf, classes, expected_features, aruco_detector, aruco_legacy, seconds=HEADING_CAPTURE_SECONDS
         )
         dt = time.time() - t0
 
@@ -1042,67 +1116,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-test.
-import joblib
-
-MODEL_PATH = "/home/ucanlab/Downloads/tile_color_model.joblib"
-
-print("before load")
-model = joblib.load(MODEL_PATH)
-print("after load")
-print("type:", type(model))
-
-if hasattr(model, "classes_"):
-    print("classes:", model.classes_)
-
-print("done")
-  test 2
-
-import joblib
-import numpy as np
-
-MODEL_PATH = "/home/ucanlab/Downloads/tile_color_model.joblib"
-
-print("before load")
-model = joblib.load(MODEL_PATH)
-print("after load")
-
-print("classes:", getattr(model, "classes_", None))
-
-# try to infer input size from support vectors if available
-if hasattr(model, "support_vectors_"):
-    n_features = model.support_vectors_.shape[1]
-else:
-    n_features = 12   # fallback only if needed
-
-print("n_features:", n_features)
-
-x = np.zeros((1, n_features), dtype=np.float64)
-
-print("before predict")
-y = model.predict(x)
-print("after predict:", y)
-
-if hasattr(model, "predict_proba"):
-    print("before predict_proba")
-    p = model.predict_proba(x)
-    print("after predict_proba:", p)
-
-print("done")
-
-Test 3 
-# /home/ucanlab/Downloads/test_model_keys.py
-import joblib
-
-MODEL_PATH = "/home/ucanlab/Downloads/tile_color_model.joblib"
-
-obj = joblib.load(MODEL_PATH)
-
-print("type:", type(obj))
-
-if isinstance(obj, dict):
-    print("keys:", list(obj.keys()))
-    for k, v in obj.items():
-        print(f"{k}: {type(v)}")
-else:
-    print("not a dict")
