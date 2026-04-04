@@ -10,10 +10,14 @@ from collections import Counter, defaultdict
 
 # =============================================================================
 # PI STILL-CAPTURE GRID MAPPER
-# No ArUco
-# TARGET   = white box with black X
-# OBSTACLE = black box with white X
-# Keeps 3x3 local logic + 4-heading scan + big-grid matching
+# TARGET   = flat white circle
+# OBSTACLE = solid black small box
+# Keeps:
+#   - 4-heading scan
+#   - 3 slots per heading
+#   - 3x3 local color matrix
+#   - separate 3x3 object-state matrix
+#   - big-grid matching
 # =============================================================================
 
 # ------------------------------
@@ -24,12 +28,12 @@ CAMERA_FRAME_WIDTH = 800
 CAMERA_FRAME_HEIGHT = 600
 CAMERA_FPS = 30
 
-PROCESS_WIDTH = 800
+PROCESS_WIDTH = 720          # a bit lighter than 800
 USE_CENTER_CROP = True
 CENTER_CROP_FRAC = 0.74
 
-CAPTURE_WARMUP_FRAMES = 3
-FRAMES_PER_HEADING = 6
+CAPTURE_WARMUP_FRAMES = 2
+FRAMES_PER_HEADING = 4       # lighter than before
 CAPTURE_SLEEP_BETWEEN = 0.04
 
 # ------------------------------
@@ -43,10 +47,10 @@ SLOT_PAD_X_FRAC_COLOR = 0.020
 SLOT_PAD_Y_FRAC_COLOR = 0.050
 
 # Object slot crop
-SLOT_PAD_X_FRAC_OBJ = 0.000
-SLOT_PAD_Y_FRAC_OBJ = 0.005
-OBJ_EXPAND_X_FRAC = 0.18
-OBJ_EXPAND_Y_FRAC = 0.18
+SLOT_PAD_X_FRAC_OBJ = 0.005
+SLOT_PAD_Y_FRAC_OBJ = 0.015
+OBJ_EXPAND_X_FRAC = 0.10
+OBJ_EXPAND_Y_FRAC = 0.10
 
 # ------------------------------
 # PATHS
@@ -193,7 +197,7 @@ def normalize_lighting_bgr(img):
 
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     l, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
     l2 = clahe.apply(l)
     lab2 = cv2.merge([l2, a, b])
     return cv2.cvtColor(lab2, cv2.COLOR_LAB2BGR)
@@ -462,8 +466,8 @@ def remove_center_object_for_color(roi_bgr, object_rect_local=None):
     x, y, bw, bh = object_rect_local
     mask = np.ones((h, w), dtype=np.uint8) * 255
 
-    ex = int(0.12 * bw)
-    ey = int(0.12 * bh)
+    ex = int(0.15 * bw)
+    ey = int(0.15 * bh)
     x1 = max(0, x - ex)
     y1 = max(0, y - ey)
     x2 = min(w, x + bw + ex)
@@ -515,282 +519,173 @@ def predict_slot_color(roi_bgr, clf, classes, expected_features, object_present=
     return best_label, conf_bank.get(best_label, 0.0)
 
 # =============================================================================
-# OBJECT DETECTION (template-based)
+# OBJECT DETECTION
+# TARGET   = WHITE CIRCLE
+# OBSTACLE = BLACK BOX
 # =============================================================================
-TEMPLATE_SIZE = 96
-OBJECT_SCORE_MIN = 0.62
-OBJECT_BORDER_MARGIN = 10
-OBJECT_X_MARGIN = 18
-OBJECT_X_THICKNESS = 8
+def detect_white_circle(slot_bgr):
+    gray = cv2.cvtColor(slot_bgr, cv2.COLOR_BGR2GRAY)
+    gray = cv2.GaussianBlur(gray, (7, 7), 0)
 
-def order_box_points(pts):
-    pts = np.array(pts, dtype=np.float32)
-    s = pts.sum(axis=1)
-    d = np.diff(pts, axis=1).reshape(-1)
-    tl = pts[np.argmin(s)]
-    br = pts[np.argmax(s)]
-    tr = pts[np.argmin(d)]
-    bl = pts[np.argmax(d)]
-    return np.array([tl, tr, br, bl], dtype=np.float32)
-
-def warp_quad(gray, quad, out_size=TEMPLATE_SIZE):
-    rect = order_box_points(quad)
-    dst = np.array([
-        [0, 0],
-        [out_size - 1, 0],
-        [out_size - 1, out_size - 1],
-        [0, out_size - 1]
-    ], dtype=np.float32)
-    M = cv2.getPerspectiveTransform(rect, dst)
-    return cv2.warpPerspective(gray, M, (out_size, out_size))
-
-def build_marker_templates(size=TEMPLATE_SIZE):
-    target = np.full((size, size), 255, dtype=np.uint8)
-    obstacle = np.zeros((size, size), dtype=np.uint8)
-
-    cv2.rectangle(target, (0, 0), (size - 1, size - 1), 255, -1)
-    cv2.rectangle(obstacle, (0, 0), (size - 1, size - 1), 0, -1)
-
-    p1 = OBJECT_X_MARGIN
-    p2 = size - 1 - OBJECT_X_MARGIN
-
-    cv2.line(target, (p1, p1), (p2, p2), 0, OBJECT_X_THICKNESS)
-    cv2.line(target, (p2, p1), (p1, p2), 0, OBJECT_X_THICKNESS)
-
-    cv2.line(obstacle, (p1, p1), (p2, p2), 255, OBJECT_X_THICKNESS)
-    cv2.line(obstacle, (p2, p1), (p1, p2), 255, OBJECT_X_THICKNESS)
-
-    return target, obstacle
-
-TARGET_TEMPLATE, OBSTACLE_TEMPLATE = build_marker_templates()
-
-def normalized_gray(gray):
-    g = gray.astype(np.float32)
-    mn = np.min(g)
-    mx = np.max(g)
-    if mx - mn < 1e-6:
-        return np.zeros_like(g, dtype=np.uint8)
-    g = 255.0 * (g - mn) / (mx - mn)
-    return np.clip(g, 0, 255).astype(np.uint8)
-
-def threshold_local(gray):
-    g = cv2.GaussianBlur(gray, (5, 5), 0)
-    th = cv2.adaptiveThreshold(
-        g, 255,
-        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv2.THRESH_BINARY,
-        21, 7
+    circles = cv2.HoughCircles(
+        gray,
+        cv2.HOUGH_GRADIENT,
+        dp=1.2,
+        minDist=max(12, gray.shape[0] // 4),
+        param1=90,
+        param2=16,
+        minRadius=max(6, int(0.08 * min(gray.shape[:2]))),
+        maxRadius=max(12, int(0.28 * min(gray.shape[:2])))
     )
-    return th
 
-def make_candidate_masks(gray):
-    masks = []
+    best = None
+    best_score = -1e9
 
-    # edge/contour mask
-    blur = cv2.GaussianBlur(gray, (5, 5), 0)
-    edges = cv2.Canny(blur, 50, 140)
-    k = np.ones((3, 3), np.uint8)
-    edges = cv2.dilate(edges, k, iterations=1)
-    edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, k)
-    masks.append(edges)
+    if circles is None:
+        return None
 
-    # bright mask
-    _, th_bright = cv2.threshold(blur, 165, 255, cv2.THRESH_BINARY)
-    th_bright = cv2.morphologyEx(th_bright, cv2.MORPH_OPEN, k)
-    th_bright = cv2.morphologyEx(th_bright, cv2.MORPH_CLOSE, k)
-    masks.append(th_bright)
-
-    # dark mask
-    _, th_dark = cv2.threshold(blur, 90, 255, cv2.THRESH_BINARY_INV)
-    th_dark = cv2.morphologyEx(th_dark, cv2.MORPH_OPEN, k)
-    th_dark = cv2.morphologyEx(th_dark, cv2.MORPH_CLOSE, k)
-    masks.append(th_dark)
-
-    # adaptive
-    th_adapt = threshold_local(blur)
-    th_adapt = cv2.morphologyEx(th_adapt, cv2.MORPH_CLOSE, k)
-    masks.append(th_adapt)
-
-    return masks
-
-def quad_area(pts):
-    pts = np.array(pts, dtype=np.float32)
-    return abs(cv2.contourArea(pts))
-
-def collect_square_candidates(gray):
+    circles = np.round(circles[0]).astype(int)
     h, w = gray.shape[:2]
-    area_total = h * w
-    all_quads = []
+    cx0 = w / 2.0
+    cy0 = h / 2.0
 
-    masks = make_candidate_masks(gray)
+    for (cx, cy, r) in circles:
+        if r <= 0:
+            continue
+        if cx - r < 0 or cy - r < 0 or cx + r >= w or cy + r >= h:
+            continue
 
-    for mask in masks:
-        cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        for c in cnts:
-            area = cv2.contourArea(c)
-            if area < 0.03 * area_total:
-                continue
+        mask_circle = np.zeros((h, w), dtype=np.uint8)
+        cv2.circle(mask_circle, (cx, cy), r, 255, -1)
 
-            peri = cv2.arcLength(c, True)
-            approx = cv2.approxPolyDP(c, 0.03 * peri, True)
+        mask_ring = np.zeros((h, w), dtype=np.uint8)
+        cv2.circle(mask_ring, (cx, cy), int(1.25 * r), 255, -1)
+        cv2.circle(mask_ring, (cx, cy), max(1, int(0.95 * r)), 0, -1)
 
-            if len(approx) == 4 and cv2.isContourConvex(approx):
-                pts = approx.reshape(-1, 2).astype(np.float32)
-            else:
-                rect = cv2.minAreaRect(c)
-                box = cv2.boxPoints(rect).astype(np.float32)
-                pts = box
+        inside_vals = gray[mask_circle > 0]
+        ring_vals = gray[mask_ring > 0]
 
-            rect = cv2.minAreaRect(pts)
-            (_, _), (rw, rh), _ = rect
-            if rw < 12 or rh < 12:
-                continue
+        if inside_vals.size < 20 or ring_vals.size < 20:
+            continue
 
-            aspect = max(rw, rh) / max(1.0, min(rw, rh))
-            if aspect > 1.55:
-                continue
+        mean_inside = float(np.mean(inside_vals))
+        mean_ring = float(np.mean(ring_vals))
+        dist_center = math.hypot(cx - cx0, cy - cy0)
 
-            fill = area / max(1.0, rw * rh)
-            if fill < 0.45:
-                continue
+        # White target: bright disk, usually brighter than around it
+        score = (mean_inside - 170.0) + 0.6 * (mean_inside - mean_ring) - 0.04 * dist_center
 
-            x, y, bw, bh = cv2.boundingRect(pts.astype(np.int32))
-            cx = x + bw / 2.0
-            cy = y + bh / 2.0
-            dist_center = ((cx - w / 2.0) ** 2 + (cy - h / 2.0) ** 2) ** 0.5
+        if mean_inside > 175 and score > best_score:
+            best_score = score
+            best = {
+                "rect": (cx - r, cy - r, 2 * r, 2 * r),
+                "cx": cx,
+                "cy": cy,
+                "r": r,
+                "mean_inside": round(mean_inside, 1),
+                "mean_ring": round(mean_ring, 1),
+                "score": round(score, 1),
+            }
 
-            all_quads.append({
-                "quad": pts,
-                "area": float(area),
-                "aspect": float(aspect),
-                "fill": float(fill),
-                "rect": (x, y, bw, bh),
-                "dist_center": float(dist_center),
-            })
+    return best
 
-    # dedupe by bounding box proximity
-    deduped = []
-    for cand in sorted(all_quads, key=lambda d: (-d["area"], d["aspect"], d["dist_center"])):
-        x, y, bw, bh = cand["rect"]
-        keep = True
-        for old in deduped:
-            ox, oy, obw, obh = old["rect"]
-            if abs(x - ox) < 10 and abs(y - oy) < 10 and abs(bw - obw) < 10 and abs(bh - obh) < 10:
-                keep = False
-                break
-        if keep:
-            deduped.append(cand)
-
-    return deduped[:10]
-
-def binarize_for_template(gray_warp):
-    g = normalized_gray(gray_warp)
-    _, th1 = cv2.threshold(g, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    th2 = threshold_local(g)
-
-    # combine the two
-    out = cv2.bitwise_and(th1, th2)
-    return out
-
-def template_similarity(bin_img, templ):
-    a = bin_img.astype(np.float32) / 255.0
-    b = templ.astype(np.float32) / 255.0
-    diff = np.mean(np.abs(a - b))
-    return 1.0 - float(diff)
-
-def border_mean(gray_warp):
-    s = gray_warp.shape[0]
-    m = OBJECT_BORDER_MARGIN
-    mask = np.zeros_like(gray_warp, dtype=np.uint8)
-    cv2.rectangle(mask, (m, m), (s - 1 - m, s - 1 - m), 255, -1)
-    vals = gray_warp[mask == 0]
-    if vals.size == 0:
-        return 0.0
-    return float(np.mean(vals))
-
-def x_contrast_measure(gray_warp):
-    s = gray_warp.shape[0]
-    mask_diag = np.zeros((s, s), dtype=np.uint8)
-    cv2.line(mask_diag, (OBJECT_X_MARGIN, OBJECT_X_MARGIN), (s - 1 - OBJECT_X_MARGIN, s - 1 - OBJECT_X_MARGIN), 255, OBJECT_X_THICKNESS)
-    cv2.line(mask_diag, (s - 1 - OBJECT_X_MARGIN, OBJECT_X_MARGIN), (OBJECT_X_MARGIN, s - 1 - OBJECT_X_MARGIN), 255, OBJECT_X_THICKNESS)
-
-    mask_center = np.zeros((s, s), dtype=np.uint8)
-    cv2.rectangle(mask_center, (18, 18), (s - 19, s - 19), 255, -1)
-
-    diag_vals = gray_warp[(mask_diag > 0) & (mask_center > 0)]
-    area_vals = gray_warp[mask_center > 0]
-
-    if diag_vals.size == 0 or area_vals.size == 0:
-        return 0.0
-
-    return float(abs(np.mean(diag_vals) - np.mean(area_vals)))
-
-def classify_box_x_object(slot_bgr):
-    if slot_bgr is None or slot_bgr.size == 0:
-        return STATE_EMPTY, {"kind": "empty", "rect": None}
-
+def detect_black_box(slot_bgr):
     gray = cv2.cvtColor(slot_bgr, cv2.COLOR_BGR2GRAY)
     gray = cv2.GaussianBlur(gray, (5, 5), 0)
 
-    candidates = collect_square_candidates(gray)
-    if not candidates:
-        return STATE_EMPTY, {"kind": "empty", "rect": None}
+    _, mask = cv2.threshold(gray, 80, 255, cv2.THRESH_BINARY_INV)
 
-    best_state = STATE_EMPTY
-    best_info = {"kind": "empty", "rect": None}
-    best_score = 0.0
+    k = np.ones((3, 3), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k)
 
-    for cand in candidates:
-        quad = cand["quad"]
-        warped_gray = warp_quad(gray, quad, TEMPLATE_SIZE)
-        warped_bin = binarize_for_template(warped_gray)
+    cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-        score_target = template_similarity(warped_bin, TARGET_TEMPLATE)
-        score_obstacle = template_similarity(warped_bin, OBSTACLE_TEMPLATE)
+    h, w = gray.shape[:2]
+    area_total = h * w
+    cx0 = w / 2.0
+    cy0 = h / 2.0
 
-        bmean = border_mean(warped_gray)
-        xcontrast = x_contrast_measure(warped_gray)
+    best = None
+    best_score = -1e9
 
-        # strengthen classification with brightness consistency
-        if bmean >= 145:
-            score_target += 0.05
-        if bmean <= 110:
-            score_obstacle += 0.05
-
-        # require visible X contrast
-        if xcontrast < 18.0:
+    for c in cnts:
+        area = cv2.contourArea(c)
+        if area < 0.015 * area_total:
             continue
 
-        top_score = max(score_target, score_obstacle)
-        if top_score < OBJECT_SCORE_MIN:
+        x, y, bw, bh = cv2.boundingRect(c)
+        if bw < 8 or bh < 8:
             continue
 
-        x, y, bw, bh = cand["rect"]
+        aspect = bw / max(1.0, bh)
+        if aspect < 0.55 or aspect > 1.8:
+            continue
 
-        if score_target >= score_obstacle:
-            state = STATE_TARGET
-            kind = "target"
-        else:
-            state = STATE_OBS
-            kind = "obstacle"
+        rect_area = float(bw * bh)
+        fill = area / max(1.0, rect_area)
+        if fill < 0.55:
+            continue
 
-        # prefer bigger, centered candidates a bit
-        final_score = top_score + 0.00001 * cand["area"] - 0.0004 * cand["dist_center"]
+        roi = gray[y:y+bh, x:x+bw]
+        if roi.size == 0:
+            continue
 
-        if final_score > best_score:
-            best_score = final_score
-            best_state = state
-            best_info = {
-                "kind": kind,
+        mean_inside = float(np.mean(roi))
+        cx = x + bw / 2.0
+        cy = y + bh / 2.0
+        dist_center = math.hypot(cx - cx0, cy - cy0)
+
+        # Black obstacle: dark filled blob
+        score = (110.0 - mean_inside) + 25.0 * fill + 0.004 * area - 0.03 * dist_center
+
+        if mean_inside < 95 and score > best_score:
+            best_score = score
+            best = {
                 "rect": (x, y, bw, bh),
-                "score_target": round(score_target, 3),
-                "score_obstacle": round(score_obstacle, 3),
-                "border_mean": round(bmean, 1),
-                "xcontrast": round(xcontrast, 1),
-                "area": round(cand["area"], 1),
+                "cx": round(cx, 1),
+                "cy": round(cy, 1),
+                "area": round(area, 1),
+                "fill": round(fill, 2),
+                "mean_inside": round(mean_inside, 1),
+                "score": round(score, 1),
             }
 
-    return best_state, best_info
+    return best
+
+def classify_simple_object(slot_bgr):
+    if slot_bgr is None or slot_bgr.size == 0:
+        return STATE_EMPTY, {"kind": "empty", "rect": None}
+
+    target = detect_white_circle(slot_bgr)
+    obstacle = detect_black_box(slot_bgr)
+
+    target_score = target["score"] if target is not None else -1e9
+    obstacle_score = obstacle["score"] if obstacle is not None else -1e9
+
+    if target is None and obstacle is None:
+        return STATE_EMPTY, {"kind": "empty", "rect": None}
+
+    # Prefer whichever is clearly stronger
+    if target_score >= obstacle_score + 4.0 and target is not None:
+        return STATE_TARGET, {
+            "kind": "target",
+            "rect": target["rect"],
+            "details": target
+        }
+
+    if obstacle is not None:
+        return STATE_OBS, {
+            "kind": "obstacle",
+            "rect": obstacle["rect"],
+            "details": obstacle
+        }
+
+    return STATE_TARGET, {
+        "kind": "target",
+        "rect": target["rect"] if target else None,
+        "details": target
+    }
 
 def detect_three_object_slots(frame_bgr):
     h, w = frame_bgr.shape[:2]
@@ -803,7 +698,7 @@ def detect_three_object_slots(frame_bgr):
     for (x1, sy1, x2, sy2) in slots:
         ex1, ey1, ex2, ey2 = expand_rect(x1, sy1, x2, sy2, w, h, OBJ_EXPAND_X_FRAC, OBJ_EXPAND_Y_FRAC)
         roi = frame_bgr[ey1:ey2, ex1:ex2]
-        state, dbg_info = classify_box_x_object(roi)
+        state, dbg_info = classify_simple_object(roi)
         obj_states.append(state)
         obj_debug.append(dbg_info)
 
@@ -948,8 +843,10 @@ def capture_heading(cap, clf, classes, expected_features):
                 else:
                     color_votes[i][labels[i]] += 1
 
-            if obj_states[i] == STATE_TARGET or obj_states[i] == STATE_OBS:
+            if obj_states[i] == STATE_TARGET:
                 object_votes[i][obj_states[i]] += 5
+            elif obj_states[i] == STATE_OBS:
+                object_votes[i][obj_states[i]] += 4
             else:
                 object_votes[i][obj_states[i]] += 1
 
@@ -1049,7 +946,7 @@ def match_local_to_big(local_letters):
                         if br < 0 or br >= big_h or bc < 0 or bc >= big_w:
                             continue
 
-                            known += 1
+                        known += 1
                         if BIG_GRID[br][bc] == letter:
                             matches += 1
 
@@ -1116,8 +1013,8 @@ def main():
     print(f"Center crop enabled: {USE_CENTER_CROP}  fraction={CENTER_CROP_FRAC}")
 
     print("\nObject markers expected:")
-    print("  TARGET   = white box with black X")
-    print("  OBSTACLE = black box with white X")
+    print("  TARGET   = white circle")
+    print("  OBSTACLE = solid black small box")
 
     print("\nYou can start the 4-view scan from ANY robot-relative side.")
     print("Choose which robot-relative side you will scan first: FRONT / RIGHT / BACK / LEFT")
