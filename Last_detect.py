@@ -10,10 +10,10 @@ from collections import Counter, defaultdict
 
 # =============================================================================
 # PI STILL-CAPTURE GRID MAPPER
-# Object markers:
-#   TARGET   = white box with black X
-#   OBSTACLE = black box with white X
 # No ArUco
+# TARGET   = white box with black X
+# OBSTACLE = black box with white X
+# Keeps 3x3 local logic + 4-heading scan + big-grid matching
 # =============================================================================
 
 # ------------------------------
@@ -26,11 +26,11 @@ CAMERA_FPS = 30
 
 PROCESS_WIDTH = 800
 USE_CENTER_CROP = True
-CENTER_CROP_FRAC = 0.72
+CENTER_CROP_FRAC = 0.74
 
-CAPTURE_WARMUP_FRAMES = 2
-FRAMES_PER_HEADING = 3
-CAPTURE_SLEEP_BETWEEN = 0.05
+CAPTURE_WARMUP_FRAMES = 3
+FRAMES_PER_HEADING = 5
+CAPTURE_SLEEP_BETWEEN = 0.04
 
 # ------------------------------
 # FRONT ROI
@@ -40,13 +40,13 @@ ROI_BOT_FRAC = 0.93
 
 # Color slot crop
 SLOT_PAD_X_FRAC_COLOR = 0.020
-SLOT_PAD_Y_FRAC_COLOR = 0.055
+SLOT_PAD_Y_FRAC_COLOR = 0.050
 
 # Object slot crop
-SLOT_PAD_X_FRAC_OBJ = 0.010
-SLOT_PAD_Y_FRAC_OBJ = 0.020
-OBJ_EXPAND_X_FRAC = 0.08
-OBJ_EXPAND_Y_FRAC = 0.08
+SLOT_PAD_X_FRAC_OBJ = 0.008
+SLOT_PAD_Y_FRAC_OBJ = 0.015
+OBJ_EXPAND_X_FRAC = 0.10
+OBJ_EXPAND_Y_FRAC = 0.10
 
 # ------------------------------
 # PATHS
@@ -60,13 +60,15 @@ OUTPUT_TXT_PATH = os.path.join(BASE_DIR, "scan_result_letters.txt")
 # COLOR SETTINGS
 # ------------------------------
 USE_NORMALIZE_LIGHTING = True
-CONF_THRESH = 0.42
-TOP2_MARGIN_MIN = 0.10
+USE_GRAYWORLD = True
 
-DARK_V_MAX = 55
-LOW_S_MAX = 35
+CONF_THRESH = 0.40
+TOP2_MARGIN_MIN = 0.08
+
+DARK_V_MAX = 45
+LOW_S_MAX = 28
 WHITE_V_MIN = 200
-FLAT_V_STD_MAX = 17
+FLAT_V_STD_MAX = 15
 
 # ------------------------------
 # OBJECT STATES
@@ -127,7 +129,7 @@ COLOR_TO_LETTER = {
 }
 
 # =============================================================================
-# DEBUG UTILS
+# DEBUG
 # =============================================================================
 def dbg(*parts):
     if DEBUG:
@@ -166,16 +168,32 @@ def crop_center_view(img):
     if not USE_CENTER_CROP:
         return img
     h, w = img.shape[:2]
-    frac = max(0.30, min(1.0, CENTER_CROP_FRAC))
+    frac = max(0.35, min(1.0, CENTER_CROP_FRAC))
     cw = int(round(w * frac))
     x1 = max(0, (w - cw) // 2)
     x2 = min(w, x1 + cw)
     return img[:, x1:x2]
 
+def gray_world_balance(img_bgr):
+    img = img_bgr.astype(np.float32)
+    b, g, r = cv2.split(img)
+    mb = np.mean(b) + 1e-6
+    mg = np.mean(g) + 1e-6
+    mr = np.mean(r) + 1e-6
+    avg = (mb + mg + mr) / 3.0
+    b *= avg / mb
+    g *= avg / mg
+    r *= avg / mr
+    out = cv2.merge([b, g, r])
+    return np.clip(out, 0, 255).astype(np.uint8)
+
 def normalize_lighting_bgr(img):
+    if USE_GRAYWORLD:
+        img = gray_world_balance(img)
+
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB)
     l, a, b = cv2.split(lab)
-    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
     l2 = clahe.apply(l)
     lab2 = cv2.merge([l2, a, b])
     return cv2.cvtColor(lab2, cv2.COLOR_LAB2BGR)
@@ -209,7 +227,7 @@ def split_into_slots(frame_w, y1, y2, pad_x_frac, pad_y_frac):
     for i in range(3):
         x1 = pad_x + i * slot_w
         x2 = pad_x + (i + 1) * slot_w
-        overlap = int(0.03 * slot_w)
+        overlap = int(0.04 * slot_w)
         if i > 0:
             x1 -= overlap
         if i < 2:
@@ -250,6 +268,7 @@ def open_camera(index=0):
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_FRAME_WIDTH)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_FRAME_HEIGHT)
     cap.set(cv2.CAP_PROP_FPS, CAMERA_FPS)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     return cap
 
 # =============================================================================
@@ -285,10 +304,10 @@ def load_model_bundle(model_path):
 def extract_features(img_bgr):
     h, w = img_bgr.shape[:2]
     if h < 4 or w < 4:
-        return np.zeros((12,), dtype=np.float32)
+        return np.zeros((18,), dtype=np.float32)
 
-    y0, y1 = int(0.25 * h), int(0.75 * h)
-    x0, x1 = int(0.25 * w), int(0.75 * w)
+    y0, y1 = int(0.18 * h), int(0.82 * h)
+    x0, x1 = int(0.18 * w), int(0.82 * w)
     roi = img_bgr[y0:y1, x0:x1]
     if roi.size == 0:
         roi = img_bgr
@@ -297,19 +316,15 @@ def extract_features(img_bgr):
 
     lab = cv2.cvtColor(roi, cv2.COLOR_BGR2LAB)
     hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+    bgr = roi
 
     feats = []
-    for arr in (lab, hsv):
+    for arr in (lab, hsv, bgr):
         flat = arr.reshape(-1, 3).astype(np.float32)
         feats.extend(np.mean(flat, axis=0).tolist())
         feats.extend(np.std(flat, axis=0).tolist())
 
     feats = np.asarray(feats, dtype=np.float32)
-    if feats.shape[0] != 12:
-        out = np.zeros((12,), dtype=np.float32)
-        n = min(12, feats.shape[0])
-        out[:n] = feats[:n]
-        feats = out
     return feats
 
 def simple_appearance_reject(img_bgr):
@@ -326,6 +341,46 @@ def simple_appearance_reject(img_bgr):
     if v_std < FLAT_V_STD_MAX and s_mean < LOW_S_MAX:
         return True
     return False
+
+def heuristic_color_hint(img_bgr):
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+    h = hsv[:, :, 0].astype(np.float32) * 2.0
+    s = hsv[:, :, 1].astype(np.float32)
+    v = hsv[:, :, 2].astype(np.float32)
+
+    sat_mask = s > 40
+    if np.count_nonzero(sat_mask) < 20:
+        return "UNK"
+
+    hh = h[sat_mask]
+    ss = s[sat_mask]
+    vv = v[sat_mask]
+
+    mean_h = float(np.mean(hh))
+    mean_s = float(np.mean(ss))
+    mean_v = float(np.mean(vv))
+
+    if mean_s < 45:
+        return "UNK"
+
+    if (mean_h >= 0 and mean_h <= 20) or (mean_h >= 340 and mean_h <= 360):
+        return "RED"
+    if mean_h > 20 and mean_h <= 42:
+        return "YELLOW"
+    if mean_h > 42 and mean_h <= 90:
+        return "GREEN"
+    if mean_h > 90 and mean_h <= 145:
+        return "BLUE"
+    if mean_h > 145 and mean_h <= 185:
+        return "BLUE"
+    if mean_h > 260 and mean_h <= 320:
+        if mean_v > 120:
+            return "PINK"
+        return "PURPLE"
+    if mean_h > 320 and mean_h < 340:
+        return "PINK"
+
+    return "UNK"
 
 def predict_color_once(roi_bgr, clf, classes, expected_features):
     if roi_bgr is None or roi_bgr.size == 0:
@@ -360,94 +415,139 @@ def predict_color_once(roi_bgr, clf, classes, expected_features):
     srt = np.sort(proba)[::-1]
     top2_margin = float(srt[0] - srt[1]) if len(srt) >= 2 else float(srt[0])
 
-    if conf < CONF_THRESH:
+    heuristic = heuristic_color_hint(roi_bgr)
+
+    # Give heuristic a chance to correct weak/confused model decisions
+    if conf < CONF_THRESH or top2_margin < TOP2_MARGIN_MIN:
+        if heuristic != "UNK":
+            return heuristic, max(conf, 0.45)
         return "UNK", conf
-    if top2_margin < TOP2_MARGIN_MIN:
-        return "UNK", conf
+
+    # For common red/pink/purple confusion, use heuristic when model is unsure
+    if label in ("RED", "PINK", "PURPLE") and heuristic in ("RED", "PINK", "PURPLE"):
+        if conf < 0.60 or top2_margin < 0.18:
+            label = heuristic
 
     return label, conf
 
-def build_ring_mask(h, w):
+def make_border_mask(h, w, inner_frac=0.58):
     mask = np.ones((h, w), dtype=np.uint8) * 255
-    y0 = int(0.22 * h)
-    y1 = int(0.78 * h)
-    x0 = int(0.22 * w)
-    x1 = int(0.78 * w)
+    ih = int(h * inner_frac)
+    iw = int(w * inner_frac)
+    y0 = (h - ih) // 2
+    x0 = (w - iw) // 2
+    y1 = y0 + ih
+    x1 = x0 + iw
     mask[y0:y1, x0:x1] = 0
     return mask
 
-def masked_border_roi(roi_bgr):
-    h, w = roi_bgr.shape[:2]
-    if h < 12 or w < 12:
-        return roi_bgr
-
-    mask = build_ring_mask(h, w)
+def crop_with_mask_pixels(roi_bgr, mask):
     ys, xs = np.where(mask > 0)
-    if ys.size < 20:
+    if ys.size < 25:
         return roi_bgr
-
     pixels = roi_bgr[ys, xs]
-    # Repack border pixels into image-like array for same feature extractor
     side = int(math.sqrt(len(pixels)))
     side = max(8, side)
-    pixels = pixels[:side * side]
-    if len(pixels) < 64:
+    n = side * side
+    if len(pixels) < n:
         return roi_bgr
+    pixels = pixels[:n]
     return pixels.reshape(side, side, 3)
 
-def predict_slot_color(roi_bgr, clf, classes, expected_features, object_present=False):
+def remove_center_object_for_color(roi_bgr, object_rect_local=None):
+    if roi_bgr is None or roi_bgr.size == 0:
+        return roi_bgr
+
+    h, w = roi_bgr.shape[:2]
+    if h < 20 or w < 20:
+        return roi_bgr
+
+    if object_rect_local is None:
+        mask = make_border_mask(h, w, inner_frac=0.54)
+        return crop_with_mask_pixels(roi_bgr, mask)
+
+    x, y, bw, bh = object_rect_local
+    mask = np.ones((h, w), dtype=np.uint8) * 255
+
+    ex = int(0.12 * bw)
+    ey = int(0.12 * bh)
+    x1 = max(0, x - ex)
+    y1 = max(0, y - ey)
+    x2 = min(w, x + bw + ex)
+    y2 = min(h, y + bh + ey)
+    mask[y1:y2, x1:x2] = 0
+
+    # also exclude tiny center just in case
+    cy1 = int(0.35 * h)
+    cy2 = int(0.65 * h)
+    cx1 = int(0.35 * w)
+    cx2 = int(0.65 * w)
+    mask[cy1:cy2, cx1:cx2] = 0
+
+    return crop_with_mask_pixels(roi_bgr, mask)
+
+def predict_slot_color(roi_bgr, clf, classes, expected_features, object_present=False, object_rect_local=None):
     if roi_bgr is None or roi_bgr.size == 0:
         return "UNK", 0.0
 
-    views = []
-    views.append(roi_bgr)
+    views = [roi_bgr]
 
     h, w = roi_bgr.shape[:2]
-    y0, y1 = int(0.15 * h), int(0.85 * h)
-    x0, x1 = int(0.15 * w), int(0.85 * w)
+    y0, y1 = int(0.12 * h), int(0.88 * h)
+    x0, x1 = int(0.12 * w), int(0.88 * w)
     center_roi = roi_bgr[y0:y1, x0:x1]
     if center_roi.size != 0:
         views.append(center_roi)
 
     if object_present:
-        border_roi = masked_border_roi(roi_bgr)
-        if border_roi is not None and border_roi.size != 0:
-            views.append(border_roi)
+        masked = remove_center_object_for_color(roi_bgr, object_rect_local=object_rect_local)
+        if masked is not None and masked.size != 0:
+            views.append(masked)
+    else:
+        border_only = remove_center_object_for_color(roi_bgr, object_rect_local=None)
+        if border_only is not None and border_only.size != 0:
+            views.append(border_only)
 
     votes = Counter()
-    best_conf = 0.0
-    best_label = "UNK"
+    conf_bank = defaultdict(float)
 
     for view in views:
         label, conf = predict_color_once(view, clf, classes, expected_features)
         votes[label] += 1
-        if conf > best_conf:
-            best_conf = conf
-            best_label = label
+        conf_bank[label] = max(conf_bank[label], conf)
 
     if not votes:
         return "UNK", 0.0
 
-    label = votes.most_common(1)[0][0]
-    if label == "UNK":
-        return best_label if best_label != "UNK" else "UNK", best_conf
-    return label, best_conf
+    best_label, _ = votes.most_common(1)[0]
+    return best_label, conf_bank.get(best_label, 0.0)
 
 # =============================================================================
-# OBJECT DETECTION: BOX WITH X
+# OBJECT DETECTION
 # =============================================================================
+def contour_fill_ratio(cnt, rect):
+    x, y, w, h = rect
+    area = cv2.contourArea(cnt)
+    rect_area = max(1.0, float(w * h))
+    return float(area / rect_area)
+
+def square_score(rect):
+    _, _, w, h = rect
+    ratio = w / max(1.0, h)
+    return 1.0 - abs(1.0 - ratio)
+
 def diagonal_band_score(gray_roi, expect_dark_x):
     hh, ww = gray_roi.shape[:2]
-    if hh < 10 or ww < 10:
+    if hh < 12 or ww < 12:
         return 0.0
 
     yy, xx = np.indices((hh, ww)).astype(np.float32)
+    slope = hh / max(1.0, ww)
 
-    # Two diagonal bands
-    d1 = np.abs(yy - (hh / max(1.0, ww)) * xx)
-    d2 = np.abs(yy - ((-hh / max(1.0, ww)) * xx + hh))
+    d1 = np.abs(yy - slope * xx)
+    d2 = np.abs(yy - (-slope * xx + hh))
 
-    band_thresh = 0.12 * hh
+    band_thresh = max(2.0, 0.10 * min(hh, ww))
     band = (d1 < band_thresh) | (d2 < band_thresh)
 
     vals_diag = gray_roi[band]
@@ -461,111 +561,154 @@ def diagonal_band_score(gray_roi, expect_dark_x):
 
     if expect_dark_x:
         return mean_all - mean_diag
-    return mean_diag - mean_all
+    else:
+        return mean_diag - mean_all
 
-def best_box_candidate(gray, bright_box=True):
+def find_best_square_candidates(gray, bright_box=True):
     h, w = gray.shape[:2]
     area_total = h * w
     if area_total < 200:
-        return None
+        return []
 
     if bright_box:
-        _, mask = cv2.threshold(gray, 165, 255, cv2.THRESH_BINARY)
+        # White box
+        _, mask = cv2.threshold(gray, 170, 255, cv2.THRESH_BINARY)
     else:
-        _, mask = cv2.threshold(gray, 90, 255, cv2.THRESH_BINARY_INV)
+        # Black box
+        _, mask = cv2.threshold(gray, 85, 255, cv2.THRESH_BINARY_INV)
 
-    kernel = np.ones((3, 3), np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    k3 = np.ones((3, 3), np.uint8)
+    k5 = np.ones((5, 5), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, k3)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, k5)
 
     cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-    best = None
-    best_score = -1e18
     cx0 = w / 2.0
     cy0 = h / 2.0
+    out = []
 
     for c in cnts:
         area = cv2.contourArea(c)
-        if area < 0.06 * area_total:
+        if area < 0.04 * area_total:
             continue
 
         x, y, bw, bh = cv2.boundingRect(c)
-        if bw < 10 or bh < 10:
+        if bw < 12 or bh < 12:
             continue
 
-        rect_area = float(bw * bh)
-        fill = float(area / max(1.0, rect_area))
-        aspect = float(bw / max(1.0, bh))
-        if aspect < 0.55 or aspect > 1.80:
+        rect = (x, y, bw, bh)
+        fill = contour_fill_ratio(c, rect)
+        sq = square_score(rect)
+        if fill < 0.45:
+            continue
+        if sq < 0.60:
             continue
 
-        # box should be somewhat centered
         cxc = x + bw / 2.0
         cyc = y + bh / 2.0
         dist2 = (cxc - cx0) ** 2 + (cyc - cy0) ** 2
 
-        score = 2.0 * area + 220.0 * fill - 0.015 * dist2
-        if score > best_score:
-            best_score = score
-            best = (x, y, bw, bh)
+        score = (2.2 * area) + (300.0 * fill) + (220.0 * sq) - (0.018 * dist2)
+        out.append((score, rect))
 
-    return best
+    out.sort(key=lambda z: z[0], reverse=True)
+    return out[:5]
+
+def score_target_candidate(gray, rect):
+    x, y, bw, bh = rect
+    roi = gray[y:y+bh, x:x+bw]
+    if roi.size == 0:
+        return -1e9, None
+
+    mean_box = float(np.mean(roi))
+    x_score = float(diagonal_band_score(roi, expect_dark_x=True))
+    std_box = float(np.std(roi))
+    sq = 1.0 - abs(1.0 - (bw / max(1.0, bh)))
+
+    strength = (
+        1.5 * (mean_box - 150.0) +
+        3.0 * x_score +
+        0.012 * (bw * bh) +
+        55.0 * sq +
+        0.4 * std_box
+    )
+
+    info = {
+        "kind": "target",
+        "rect": (x, y, bw, bh),
+        "mean_box": round(mean_box, 1),
+        "x_score": round(x_score, 1),
+        "std_box": round(std_box, 1),
+    }
+    return strength, info
+
+def score_obstacle_candidate(gray, rect):
+    x, y, bw, bh = rect
+    roi = gray[y:y+bh, x:x+bw]
+    if roi.size == 0:
+        return -1e9, None
+
+    mean_box = float(np.mean(roi))
+    x_score = float(diagonal_band_score(roi, expect_dark_x=False))
+    std_box = float(np.std(roi))
+    sq = 1.0 - abs(1.0 - (bw / max(1.0, bh)))
+
+    strength = (
+        1.5 * (110.0 - mean_box) +
+        3.0 * x_score +
+        0.012 * (bw * bh) +
+        55.0 * sq +
+        0.4 * std_box
+    )
+
+    info = {
+        "kind": "obstacle",
+        "rect": (x, y, bw, bh),
+        "mean_box": round(mean_box, 1),
+        "x_score": round(x_score, 1),
+        "std_box": round(std_box, 1),
+    }
+    return strength, info
 
 def classify_box_x_object(slot_bgr):
     if slot_bgr is None or slot_bgr.size == 0:
-        return STATE_EMPTY, {"kind": "empty"}
+        return STATE_EMPTY, {"kind": "empty", "rect": None}
 
     gray = cv2.cvtColor(slot_bgr, cv2.COLOR_BGR2GRAY)
     gray = cv2.GaussianBlur(gray, (5, 5), 0)
 
-    white_box = best_box_candidate(gray, bright_box=True)
-    black_box = best_box_candidate(gray, bright_box=False)
+    white_candidates = find_best_square_candidates(gray, bright_box=True)
+    black_candidates = find_best_square_candidates(gray, bright_box=False)
 
     best_state = STATE_EMPTY
-    best_debug = {"kind": "empty"}
-    best_strength = 0.0
+    best_info = {"kind": "empty", "rect": None}
+    best_strength = 18.0  # minimum evidence to count as object
 
-    # White box + dark X => TARGET
-    if white_box is not None:
-        x, y, bw, bh = white_box
-        roi = gray[y:y+bh, x:x+bw]
-        if roi.size != 0:
-            mean_box = float(np.mean(roi))
-            x_score = float(diagonal_band_score(roi, expect_dark_x=True))
-            # Prefer large clear white box with dark diagonals
-            strength = (mean_box - 150.0) + 2.2 * x_score + 0.02 * (bw * bh)
-            if mean_box > 145 and x_score > 12:
-                if strength > best_strength:
-                    best_strength = strength
-                    best_state = STATE_TARGET
-                    best_debug = {
-                        "kind": "target",
-                        "rect": (x, y, bw, bh),
-                        "mean_box": round(mean_box, 1),
-                        "x_score": round(x_score, 1),
-                    }
+    for _, rect in white_candidates:
+        strength, info = score_target_candidate(gray, rect)
+        if info is not None:
+            if info["mean_box"] > 150 and info["x_score"] > 9.0 and strength > best_strength:
+                best_strength = strength
+                best_state = STATE_TARGET
+                best_info = info
 
-    # Black box + bright X => OBSTACLE
-    if black_box is not None:
-        x, y, bw, bh = black_box
-        roi = gray[y:y+bh, x:x+bw]
-        if roi.size != 0:
-            mean_box = float(np.mean(roi))
-            x_score = float(diagonal_band_score(roi, expect_dark_x=False))
-            strength = (110.0 - mean_box) + 2.2 * x_score + 0.02 * (bw * bh)
-            if mean_box < 110 and x_score > 12:
-                if strength > best_strength:
-                    best_strength = strength
-                    best_state = STATE_OBS
-                    best_debug = {
-                        "kind": "obstacle",
-                        "rect": (x, y, bw, bh),
-                        "mean_box": round(mean_box, 1),
-                        "x_score": round(x_score, 1),
-                    }
+    for _, rect in black_candidates:
+        strength, info = score_obstacle_candidate(gray, rect)
+        if info is not None:
+            if info["mean_box"] < 110 and info["x_score"] > 9.0 and strength > best_strength:
+                best_strength = strength
+                best_state = STATE_OBS
+                best_info = info
 
-    return best_state, best_debug
+    return best_state, best_info
+
+def convert_rect_global_to_local(global_rect, slot_rect_global):
+    if global_rect is None:
+        return None
+    gx, gy, gw, gh = global_rect
+    sx1, sy1, sx2, sy2 = slot_rect_global
+    return (gx - sx1, gy - sy1, gw, gh)
 
 def detect_three_object_slots(frame_bgr):
     h, w = frame_bgr.shape[:2]
@@ -574,20 +717,23 @@ def detect_three_object_slots(frame_bgr):
 
     obj_states = []
     obj_debug = []
+    obj_slot_rects = []
+
     for (x1, sy1, x2, sy2) in slots:
         ex1, ey1, ex2, ey2 = expand_rect(x1, sy1, x2, sy2, w, h, OBJ_EXPAND_X_FRAC, OBJ_EXPAND_Y_FRAC)
         roi = frame_bgr[ey1:ey2, ex1:ex2]
         state, dbg_info = classify_box_x_object(roi)
         obj_states.append(state)
         obj_debug.append(dbg_info)
-    return obj_states, obj_debug
+        obj_slot_rects.append((ex1, ey1, ex2, ey2))
+
+    return obj_states, obj_debug, obj_slot_rects
 
 # =============================================================================
 # COMBINED SLOT DETECTION
 # =============================================================================
 def detect_three_slots(frame_bgr, clf, classes, expected_features):
-    # Detect object first
-    obj_states, obj_debug = detect_three_object_slots(frame_bgr)
+    obj_states, obj_debug, obj_slot_rects = detect_three_object_slots(frame_bgr)
 
     _, w = frame_bgr.shape[:2]
     y1, y2 = get_front_roi(frame_bgr)
@@ -595,12 +741,24 @@ def detect_three_slots(frame_bgr, clf, classes, expected_features):
 
     labels = []
     confs = []
+
     for i, (x1, sy1, x2, sy2) in enumerate(color_slots):
         roi = frame_bgr[sy1:sy2, x1:x2]
         object_present = (obj_states[i] != STATE_EMPTY)
+
+        object_rect_local = None
+        if object_present and obj_debug[i] is not None:
+            rect = obj_debug[i].get("rect")
+            if rect is not None:
+                object_rect_local = rect
+
         lab, conf = predict_slot_color(
-            roi, clf, classes, expected_features,
-            object_present=object_present
+            roi,
+            clf,
+            classes,
+            expected_features,
+            object_present=object_present,
+            object_rect_local=object_rect_local
         )
         labels.append(lab)
         confs.append(conf)
@@ -677,7 +835,6 @@ def capture_heading(cap, clf, classes, expected_features):
     last_obj_debug = [None, None, None]
     used_frames = 0
 
-    # Warmup
     warmups = 0
     while warmups < CAPTURE_WARMUP_FRAMES:
         ret, frame = cap.read()
@@ -686,7 +843,7 @@ def capture_heading(cap, clf, classes, expected_features):
         time.sleep(0.03)
 
     attempts = 0
-    max_attempts = max(FRAMES_PER_HEADING * 3, 6)
+    max_attempts = max(FRAMES_PER_HEADING * 4, 10)
 
     while used_frames < FRAMES_PER_HEADING and attempts < max_attempts:
         attempts += 1
@@ -702,16 +859,23 @@ def capture_heading(cap, clf, classes, expected_features):
         )
 
         for i in range(3):
-            # If object present, still allow color vote, but lower confidence in corrupted views
-            if obj_states[i] != STATE_EMPTY:
-                if labels[i] != "UNK":
-                    color_votes[i][labels[i]] += 1
-                else:
-                    color_votes[i]["UNK"] += 1
+            # weight color vote by confidence
+            if labels[i] == "UNK":
+                color_votes[i]["UNK"] += 1
             else:
-                color_votes[i][labels[i]] += 1
+                if confs[i] >= 0.70:
+                    color_votes[i][labels[i]] += 3
+                elif confs[i] >= 0.55:
+                    color_votes[i][labels[i]] += 2
+                else:
+                    color_votes[i][labels[i]] += 1
 
-            object_votes[i][obj_states[i]] += 1
+            # weight object vote
+            if obj_states[i] == STATE_TARGET or obj_states[i] == STATE_OBS:
+                object_votes[i][obj_states[i]] += 3
+            else:
+                object_votes[i][obj_states[i]] += 1
+
             last_obj_debug[i] = obj_debug[i]
 
         used_frames += 1
@@ -724,14 +888,12 @@ def capture_heading(cap, clf, classes, expected_features):
         if not color_votes[i]:
             colors_out.append("UNK")
         else:
-            best_lab, _ = color_votes[i].most_common(1)[0]
-            colors_out.append(best_lab)
+            colors_out.append(color_votes[i].most_common(1)[0][0])
 
         if not object_votes[i]:
             objs_out.append(STATE_EMPTY)
         else:
-            best_obj, _ = object_votes[i].most_common(1)[0]
-            objs_out.append(best_obj)
+            objs_out.append(object_votes[i].most_common(1)[0][0])
 
     return colors_out, objs_out, used_frames, last_obj_debug
 
