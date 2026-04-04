@@ -309,6 +309,39 @@ def load_model_bundle(model_path):
     print("Has predict:", hasattr(clf, "predict"))
     print("Has predict_proba:", hasattr(clf, "predict_proba"))
     print("Expected features:", expected_features)
+    print("DEBUG A: before camera open")
+    cap = cv2.VideoCapture(0)
+    print("DEBUG B: after camera open")
+
+    print("DEBUG C: before cap.isOpened()")
+    print("cap opened:", cap.isOpened())
+    print("DEBUG D: after cap.isOpened()")
+
+    print("DEBUG E: before first read")
+    ret, frame = cap.read()
+    print("DEBUG F: after first read")
+    print("ret =", ret)
+
+    if ret and frame is not None:
+    print("DEBUG G: frame shape =", frame.shape)
+else:
+    print("DEBUG G: frame is invalid")
+
+    print("DEBUG H: before resize")
+    if ret and frame is not None:
+    test = cv2.resize(frame, (320, 240))
+    print("DEBUG I: after resize")
+
+print("DEBUG J: before imshow")
+if ret and frame is not None:
+    cv2.imshow("test", test)
+    print("DEBUG K: after imshow")
+    cv2.waitKey(1)
+    print("DEBUG L: after waitKey")
+
+cap.release()
+cv2.destroyAllWindows()
+print("DEBUG M: end of camera test")
 
     return clf, classes, expected_features
 
