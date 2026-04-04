@@ -260,7 +260,7 @@ def state_char(s):
 # Model loading / validation
 # =============================================================================
 def load_model_bundle(model_path):
-    print("Loading model bundle from:", model_path)
+    print("Loading model bundle from: - Untitled-2:263", model_path)
     bundle = joblib.load(model_path)
 
     if not isinstance(bundle, dict):
@@ -269,7 +269,7 @@ def load_model_bundle(model_path):
             "'model' and 'classes'."
         )
 
-    print("Bundle keys:", list(bundle.keys()))
+    print("Bundle keys: - Untitled-2:272", list(bundle.keys()))
 
     if "model" not in bundle:
         raise RuntimeError("Model bundle is missing key: 'model'")
@@ -304,44 +304,44 @@ def load_model_bundle(model_path):
         except Exception:
             expected_features = None
 
-    print("Classifier type:", type(clf))
-    print("Loaded model classes:", classes)
-    print("Has predict:", hasattr(clf, "predict"))
-    print("Has predict_proba:", hasattr(clf, "predict_proba"))
-    print("Expected features:", expected_features)
-    print("DEBUG A: before camera open")
+    print("Classifier type: - Untitled-2:307", type(clf))
+    print("Loaded model classes: - Untitled-2:308", classes)
+    print("Has predict: - Untitled-2:309", hasattr(clf, "predict"))
+    print("Has predict_proba: - Untitled-2:310", hasattr(clf, "predict_proba"))
+    print("Expected features: - Untitled-2:311", expected_features)
+    print("DEBUG A: before camera open - Untitled-2:312")
     cap = cv2.VideoCapture(0)
-    print("DEBUG B: after camera open")
+    print("DEBUG B: after camera open - Untitled-2:314")
     
-    print("DEBUG C: before cap.isOpened()")
-    print("cap opened:", cap.isOpened())
-    print("DEBUG D: after cap.isOpened()")
+    print("DEBUG C: before cap.isOpened() - Untitled-2:316")
+    print("cap opened: - Untitled-2:317", cap.isOpened())
+    print("DEBUG D: after cap.isOpened() - Untitled-2:318")
 
-    print("DEBUG E: before first read")
+    print("DEBUG E: before first read - Untitled-2:320")
     ret, frame = cap.read()
-    print("DEBUG F: after first read")
-    print("ret =", ret)
+    print("DEBUG F: after first read - Untitled-2:322")
+    print("ret = - Untitled-2:323", ret)
 
     if ret and frame is not None:
-    print("DEBUG G: frame shape =", frame.shape)
+        print("DEBUG G: frame shape = - Untitled-2:326", frame.shape)
     else:
-        print("DEBUG G: frame invalid")
+        print("DEBUG G: frame invalid - Untitled-2:328")
 
-    print("DEBUG H: before resize")
+    print("DEBUG H: before resize - Untitled-2:330")
     if ret and frame is not None:
         test = cv2.resize(frame, (320, 240))
-        print("DEBUG I: after resize")
+        print("DEBUG I: after resize - Untitled-2:333")
 
-    print("DEBUG J: before imwrite")
+    print("DEBUG J: before imwrite - Untitled-2:335")
     if ret and frame is not None:
-    ok = cv2.imwrite("/home/ucanlab/Downloads/test_frame.jpg", test)
-        print("DEBUG K: after imwrite, saved =", ok)
+        ok = cv2.imwrite("/home/ucanlab/Downloads/test_frame.jpg", test)
+        print("DEBUG K: after imwrite, saved = - Untitled-2:338", ok)
 
     cap.release()
-    print("DEBUG L: after release")
-    print("DEBUG M: end")
+    print("DEBUG L: after release - Untitled-2:341")
+    print("DEBUG M: end - Untitled-2:342")
 
-        return clf, classes, expected_features
+    return clf, classes, expected_features
 
 
 # =============================================================================
@@ -406,7 +406,7 @@ def predict_region_label_conf(region_bgr, clf, classes, expected_features):
     try:
         probs = clf.predict_proba(feats)[0]
     except Exception as e:
-        print("WARNING: predict_proba failed:", repr(e))
+        print("WARNING: predict_proba failed: - Untitled-2:409", repr(e))
         return "UNK", 0.0
 
     order = np.argsort(probs)[::-1]
@@ -984,49 +984,49 @@ def save_scan_result_txt(path, letters_row, final_state_mat, strict, best, known
 # MAIN
 # =============================================================================
 def main():
-    print("SCRIPT FILE:", __file__)
-    print("HOME_DIR:", HOME_DIR)
-    print("BASE_DIR:", BASE_DIR)
-    print("MODEL_PATH:", MODEL_PATH)
-    print("OUTPUT_TXT_PATH:", OUTPUT_TXT_PATH)
+    print("SCRIPT FILE: - Untitled-2:987", __file__)
+    print("HOME_DIR: - Untitled-2:988", HOME_DIR)
+    print("BASE_DIR: - Untitled-2:989", BASE_DIR)
+    print("MODEL_PATH: - Untitled-2:990", MODEL_PATH)
+    print("OUTPUT_TXT_PATH: - Untitled-2:991", OUTPUT_TXT_PATH)
 
     if not os.path.exists(MODEL_PATH):
-        print("ERROR: tile_color_model.joblib not found:", MODEL_PATH)
+        print("ERROR: tile_color_model.joblib not found: - Untitled-2:994", MODEL_PATH)
         return
 
     try:
         clf, classes, expected_features = load_model_bundle(MODEL_PATH)
     except Exception as e:
-        print("ERROR while loading model bundle:", repr(e))
+        print("ERROR while loading model bundle: - Untitled-2:1000", repr(e))
         return
 
     aruco_detector, aruco_legacy = init_aruco()
-    print("Aruco enabled?", (aruco_detector is not None or aruco_legacy is not None))
-    print("Aruco dictionary:", ARUCO_DICT_NAME)
-    print("TARGET IDs:", TARGET_IDS, " OBSTACLE IDs:", OBSTACLE_IDS)
+    print("Aruco enabled? - Untitled-2:1004", (aruco_detector is not None or aruco_legacy is not None))
+    print("Aruco dictionary: - Untitled-2:1005", ARUCO_DICT_NAME)
+    print("TARGET IDs: - Untitled-2:1006", TARGET_IDS, " OBSTACLE IDs:", OBSTACLE_IDS)
 
     cap = open_camera(CAMERA_INDEX)
     if not cap.isOpened():
-        print("ERROR: Cannot open camera.")
+        print("ERROR: Cannot open camera. - Untitled-2:1010")
         return
 
     color_grid = VoteGrid3x3Labels()
     raw_object_grid = VoteGrid3x3States()
 
-    print("\nTerminal-only scan mode")
-    print("No OpenCV display windows are used.")
-    print(f"Camera frame: {CAMERA_FRAME_WIDTH}x{CAMERA_FRAME_HEIGHT}")
-    print(f"Processing width: {PROCESS_WIDTH}")
-    print(f"Center crop enabled: {USE_CENTER_CROP}  fraction={CENTER_CROP_FRAC}")
-    print("\nYou can start the 4-view scan from ANY robot-relative side.")
-    print("Choose which robot-relative side you will scan first: FRONT / RIGHT / BACK / LEFT")
-    print("Then choose whether each next scan turns CW or CCW around the robot.")
-    print("Type q then Enter to quit.\n")
+    print("\nTerminalonly scan mode - Untitled-2:1016")
+    print("No OpenCV display windows are used. - Untitled-2:1017")
+    print(f"Camera frame: {CAMERA_FRAME_WIDTH}x{CAMERA_FRAME_HEIGHT} - Untitled-2:1018")
+    print(f"Processing width: {PROCESS_WIDTH} - Untitled-2:1019")
+    print(f"Center crop enabled: {USE_CENTER_CROP}  fraction={CENTER_CROP_FRAC} - Untitled-2:1020")
+    print("\nYou can start the 4view scan from ANY robotrelative side. - Untitled-2:1021")
+    print("Choose which robotrelative side you will scan first: FRONT / RIGHT / BACK / LEFT - Untitled-2:1022")
+    print("Then choose whether each next scan turns CW or CCW around the robot. - Untitled-2:1023")
+    print("Type q then Enter to quit.\n - Untitled-2:1024")
 
     while True:
         start_local_in = input("Start local side [front/right/back/left] (default front): ").strip()
         if start_local_in.lower() == "q":
-            print("Quit.")
+            print("Quit. - Untitled-2:1029")
             cap.release()
             return
         if start_local_in == "":
@@ -1034,24 +1034,24 @@ def main():
         start_local = normalize_local_direction_name(start_local_in)
         if start_local is not None:
             break
-        print("Invalid choice. Try again.")
+        print("Invalid choice. Try again. - Untitled-2:1037")
 
     while True:
         sweep_dir = input("Sweep direction [cw/ccw] (default cw): ").strip().lower()
         if sweep_dir == "q":
-            print("Quit.")
+            print("Quit. - Untitled-2:1042")
             cap.release()
             return
         if sweep_dir == "":
             sweep_dir = "cw"
         if sweep_dir in ("cw", "ccw"):
             break
-        print("Invalid sweep. Try again.")
+        print("Invalid sweep. Try again. - Untitled-2:1049")
 
     scan_sequence = build_scan_sequence(start_local, sweep_dir)
 
-    print("\nPlanned local scan order:", " -> ".join(scan_sequence))
-    print("Example meaning: these are ROBOT-relative sides, not map directions.\n")
+    print("\nPlanned local scan order: - Untitled-2:1053", " -> ".join(scan_sequence))
+    print("Example meaning: these are ROBOTrelative sides, not map directions.\n - Untitled-2:1054")
 
     heading_index = 0
 
@@ -1060,7 +1060,7 @@ def main():
         cmd = input(f"Point camera to robot {heading_name}. Press Enter to scan: ").strip().lower()
 
         if cmd == "q":
-            print("Quit.")
+            print("Quit. - Untitled-2:1063")
             cap.release()
             return
 
@@ -1068,20 +1068,20 @@ def main():
             color_grid = VoteGrid3x3Labels()
             raw_object_grid = VoteGrid3x3States()
             heading_index = 0
-            print("\n=== Scan reset ===\n")
+            print("\n=== Scan reset ===\n - Untitled-2:1071")
             continue
 
-        print(f"\n=== Capturing robot-local side: {heading_name} ===")
+        print(f"\n=== Capturing robotlocal side: {heading_name} === - Untitled-2:1074")
         t0 = time.time()
         colors_3, objs_3, used_frames = capture_heading(
             cap, clf, classes, expected_features, aruco_detector, aruco_legacy, seconds=HEADING_CAPTURE_SECONDS
         )
         dt = time.time() - t0
 
-        print(f"Used frames: {used_frames}")
-        print(f"Elapsed: {dt:.2f} s")
-        print(f"Observed {heading_name} colors (L>R): {colors_3}")
-        print(f"Observed {heading_name} raw objects (L>R): {[state_char(s) for s in objs_3]}")
+        print(f"Used frames: {used_frames} - Untitled-2:1081")
+        print(f"Elapsed: {dt:.2f} s - Untitled-2:1082")
+        print(f"Observed {heading_name} colors (L>R): {colors_3} - Untitled-2:1083")
+        print(f"Observed {heading_name} raw objects (L>R): {[state_char(s) for s in objs_3]} - Untitled-2:1084")
 
         cells = HEADING_TO_CELLS[heading_name]
         for tlabel, raw_st, (gx, gy) in zip(colors_3, objs_3, cells):
@@ -1089,7 +1089,7 @@ def main():
             raw_object_grid.add(gx, gy, raw_st)
 
         heading_index += 1
-        print(f"Scan step {heading_index}/4 done.\n")
+        print(f"Scan step {heading_index}/4 done.\n - Untitled-2:1092")
 
     final_color_mat = color_grid.matrix()
     final_raw_obj_mat = raw_object_grid.matrix()
@@ -1099,39 +1099,39 @@ def main():
     letters_row = flatten_letters_row(small_letters)
     known = count_known_neighbors(small_letters)
 
-    print("\n=== SCAN OVER ===")
-    print("letters_row:", ",".join(letters_row))
-    print("known neighbors:", f"{known}/8")
+    print("\n=== SCAN OVER === - Untitled-2:1102")
+    print("letters_row: - Untitled-2:1103", ",".join(letters_row))
+    print("known neighbors: - Untitled-2:1104", f"{known}/8")
 
     if known >= MIN_KNOWN_NEIGHBORS:
         strict, best = find_locations(BIG_GRID, small_letters, min_known=MIN_KNOWN_NEIGHBORS)
     else:
         strict, best = [], []
-        print(f"Not enough known neighbors for reliable 9x10 match (need >= {MIN_KNOWN_NEIGHBORS}).")
+        print(f"Not enough known neighbors for reliable 9x10 match (need >= {MIN_KNOWN_NEIGHBORS}). - Untitled-2:1110")
 
     if strict and len(strict) == 1:
         r, c, deg, flipped, m, k = strict[0]
         facing_map = rotation_deg_to_map_facing(deg)
         moves = movement_translation_table(facing_map)
-        print(f"UNIQUE STRICT MATCH center=(Row={r+1}, Col={c+1})")
-        print(f"rotation_ccw_deg={deg}")
-        print(f"front_direction={rotation_deg_to_front_label(deg)}")
-        print(f"robot_facing_map={facing_map}")
-        print(f"score={m}/{k}  flipped={flipped}")
-        print("\nMap command > robot should do:")
-        print(f"map UP    > {moves['UP']}")
-        print(f"map RIGHT > {moves['RIGHT']}")
-        print(f"map DOWN  > {moves['DOWN']}")
-        print(f"map LEFT  > {moves['LEFT']}")
+        print(f"UNIQUE STRICT MATCH center=(Row={r+1}, Col={c+1}) - Untitled-2:1116")
+        print(f"rotation_ccw_deg={deg} - Untitled-2:1117")
+        print(f"front_direction={rotation_deg_to_front_label(deg)} - Untitled-2:1118")
+        print(f"robot_facing_map={facing_map} - Untitled-2:1119")
+        print(f"score={m}/{k}  flipped={flipped} - Untitled-2:1120")
+        print("\nMap command > robot should do: - Untitled-2:1121")
+        print(f"map UP    > {moves['UP']} - Untitled-2:1122")
+        print(f"map RIGHT > {moves['RIGHT']} - Untitled-2:1123")
+        print(f"map DOWN  > {moves['DOWN']} - Untitled-2:1124")
+        print(f"map LEFT  > {moves['LEFT']} - Untitled-2:1125")
     elif strict:
-        print(f"MULTIPLE STRICT MATCHES ({len(strict)})")
+        print(f"MULTIPLE STRICT MATCHES ({len(strict)}) - Untitled-2:1127")
         for idx, (r, c, deg, flipped, m, k) in enumerate(strict[:10], start=1):
             print(
                 f"{idx}. center=(Row={r+1}, Col={c+1}) rot={deg} front={rotation_deg_to_front_label(deg)} "
                 f"robot_facing_map={rotation_deg_to_map_facing(deg)} flipped={flipped} score={m}/{k}"
             )
     elif best:
-        print("No strict match. Best partial match(es):")
+        print("No strict match. Best partial match(es): - Untitled-2:1134")
         for idx, (r, c, deg, flipped, m, k) in enumerate(best[:10], start=1):
             print(
                 f"{idx}. center=(Row={r+1}, Col={c+1}) rot={deg} front={rotation_deg_to_front_label(deg)} "
@@ -1139,8 +1139,8 @@ def main():
             )
 
     save_scan_result_txt(OUTPUT_TXT_PATH, letters_row, final_state_mat, strict, best, known, start_local, sweep_dir)
-    print(f"\nSaved text result to: {OUTPUT_TXT_PATH}")
-    print("\a")
+    print(f"\nSaved text result to: {OUTPUT_TXT_PATH} - Untitled-2:1142")
+    print("\a - Untitled-2:1143")
 
     cap.release()
 
