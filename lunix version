@@ -1056,3 +1056,36 @@ if hasattr(model, "classes_"):
     print("classes:", model.classes_)
 
 print("done")
+  test 2
+
+import joblib
+import numpy as np
+
+MODEL_PATH = "/home/ucanlab/Downloads/tile_color_model.joblib"
+
+print("before load")
+model = joblib.load(MODEL_PATH)
+print("after load")
+
+print("classes:", getattr(model, "classes_", None))
+
+# try to infer input size from support vectors if available
+if hasattr(model, "support_vectors_"):
+    n_features = model.support_vectors_.shape[1]
+else:
+    n_features = 12   # fallback only if needed
+
+print("n_features:", n_features)
+
+x = np.zeros((1, n_features), dtype=np.float64)
+
+print("before predict")
+y = model.predict(x)
+print("after predict:", y)
+
+if hasattr(model, "predict_proba"):
+    print("before predict_proba")
+    p = model.predict_proba(x)
+    print("after predict_proba:", p)
+
+print("done")
