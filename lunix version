@@ -1,9 +1,25 @@
 import cv2
 import numpy as np
 import os
+import sys
 import time
+import traceback
 import joblib
 from collections import defaultdict, Counter
+
+DEBUG_MODE = True
+DEBUG_SAVE_TEST_FRAME = True
+DEBUG_TEST_FRAME_PATH = os.path.join(os.path.expanduser("~"), "Downloads", "test_frame.jpg")
+
+def dbg(tag, *parts):
+    if DEBUG_MODE:
+        print(f"DEBUG {tag}:", *parts, flush=True)
+
+def dbg_exc(tag):
+    if DEBUG_MODE:
+        print(f"DEBUG {tag}: EXCEPTION", flush=True)
+        traceback.print_exc()
+        sys.stdout.flush()
 
 # =============================================================================
 # TERMINAL-ONLY FAST SCAN + MATCH 9x10
@@ -260,8 +276,11 @@ def state_char(s):
 # Model loading / validation
 # =============================================================================
 def load_model_bundle(model_path):
-    print("Loading model bundle from: - Untitled-2:263", model_path)
+    print("Loading model bundle from:", model_path, flush=True)
+    dbg("A", "enter load_model_bundle")
+
     bundle = joblib.load(model_path)
+    dbg("B", "after joblib.load", type(bundle))
 
     if not isinstance(bundle, dict):
         raise RuntimeError(
@@ -269,7 +288,8 @@ def load_model_bundle(model_path):
             "'model' and 'classes'."
         )
 
-    print("Bundle keys: - Untitled-2:272", list(bundle.keys()))
+    print("Bundle keys:", list(bundle.keys()), flush=True)
+    dbg("C", "bundle keys ok")
 
     if "model" not in bundle:
         raise RuntimeError("Model bundle is missing key: 'model'")
@@ -278,6 +298,7 @@ def load_model_bundle(model_path):
 
     clf = bundle["model"]
     classes = bundle["classes"]
+    dbg("D", "extracted model/classes")
 
     if clf is None:
         raise RuntimeError("Loaded classifier is None")
@@ -291,6 +312,7 @@ def load_model_bundle(model_path):
         raise RuntimeError("Loaded classes object is not a list/tuple/ndarray")
 
     classes = [str(c).upper() for c in classes]
+    dbg("E", "normalized classes", classes)
 
     expected_features = None
     if hasattr(clf, "support_vectors_"):
@@ -303,44 +325,56 @@ def load_model_bundle(model_path):
             expected_features = int(clf.n_features_in_)
         except Exception:
             expected_features = None
+    dbg("F", "expected_features", expected_features)
 
-    print("Classifier type: - Untitled-2:307", type(clf))
-    print("Loaded model classes: - Untitled-2:308", classes)
-    print("Has predict: - Untitled-2:309", hasattr(clf, "predict"))
-    print("Has predict_proba: - Untitled-2:310", hasattr(clf, "predict_proba"))
-    print("Expected features: - Untitled-2:311", expected_features)
-    print("DEBUG A: before camera open - Untitled-2:312")
-    cap = cv2.VideoCapture(0)
-    print("DEBUG B: after camera open - Untitled-2:314")
-    
-    print("DEBUG C: before cap.isOpened() - Untitled-2:316")
-    print("cap opened: - Untitled-2:317", cap.isOpened())
-    print("DEBUG D: after cap.isOpened() - Untitled-2:318")
+    print("Classifier type:", type(clf), flush=True)
+    print("Loaded model classes:", classes, flush=True)
+    print("Has predict:", hasattr(clf, "predict"), flush=True)
+    print("Has predict_proba:", hasattr(clf, "predict_proba"), flush=True)
+    print("Expected features:", expected_features, flush=True)
 
-    print("DEBUG E: before first read - Untitled-2:320")
-    ret, frame = cap.read()
-    print("DEBUG F: after first read - Untitled-2:322")
-    print("ret = - Untitled-2:323", ret)
+    test_cap = None
+    try:
+        dbg("G", "before test camera open")
+        test_cap = open_camera(CAMERA_INDEX)
+        dbg("H", "after test camera open", "isOpened=", test_cap.isOpened() if test_cap else None)
 
-    if ret and frame is not None:
-        print("DEBUG G: frame shape = - Untitled-2:326", frame.shape)
-    else:
-        print("DEBUG G: frame invalid - Untitled-2:328")
+        if test_cap is not None and test_cap.isOpened():
+            dbg("I", "before test camera read")
+            ret, frame = test_cap.read()
+            dbg("J", "after test camera read", "ret=", ret, "frame_none=", frame is None)
 
-    print("DEBUG H: before resize - Untitled-2:330")
-    if ret and frame is not None:
-        test = cv2.resize(frame, (320, 240))
-        print("DEBUG I: after resize - Untitled-2:333")
+            if ret and frame is not None:
+                dbg("K", "test frame shape", frame.shape)
 
-    print("DEBUG J: before imwrite - Untitled-2:335")
-    if ret and frame is not None:
-        ok = cv2.imwrite("/home/ucanlab/Downloads/test_frame.jpg", test)
-        print("DEBUG K: after imwrite, saved = - Untitled-2:338", ok)
+                dbg("L", "before test prepare_frame")
+                test_prepared = prepare_frame(frame)
+                dbg("M", "after test prepare_frame", "shape=", test_prepared.shape if test_prepared is not None else None)
 
-    cap.release()
-    print("DEBUG L: after release - Untitled-2:341")
-    print("DEBUG M: end - Untitled-2:342")
+                dbg("N", "before tiny resize")
+                test_small = cv2.resize(frame, (320, 240))
+                dbg("O", "after tiny resize", test_small.shape)
 
+                if DEBUG_SAVE_TEST_FRAME:
+                    dbg("P", "before imwrite", DEBUG_TEST_FRAME_PATH)
+                    ok = cv2.imwrite(DEBUG_TEST_FRAME_PATH, test_small)
+                    dbg("Q", "after imwrite", ok)
+            else:
+                dbg("R", "test camera read failed")
+        else:
+            dbg("S", "test camera did not open")
+    except Exception:
+        dbg_exc("T")
+    finally:
+        if test_cap is not None:
+            dbg("U", "before test camera release")
+            test_cap.release()
+            dbg("V", "after test camera release")
+
+    dbg("W", "load_model_bundle done")
+    dbg("X", "returning classifier bundle")
+    dbg("Y", "load_model_bundle exit point")
+    dbg("Z", "finished load_model_bundle")
     return clf, classes, expected_features
 
 
@@ -386,47 +420,77 @@ def reject_as_unknown(region_bgr):
 
 
 def predict_region_label_conf(region_bgr, clf, classes, expected_features):
-    if reject_as_unknown(region_bgr):
-        return "UNK", 0.0
-
-    feats = region_features(region_bgr)
-    if feats is None:
-        return "UNK", 0.0
-
-    if feats.ndim != 2:
-        feats = feats.reshape(1, -1)
-
-    if expected_features is not None and feats.shape[1] != expected_features:
-        print(
-            f"WARNING: feature count mismatch. got {feats.shape[1]}, "
-            f"expected {expected_features}. Returning UNK."
-        )
-        return "UNK", 0.0
-
     try:
+        dbg("AA", "enter predict_region_label_conf", "region_none=", region_bgr is None)
+
+        if reject_as_unknown(region_bgr):
+            dbg("AB", "rejected as unknown by heuristic")
+            return "UNK", 0.0
+
+        dbg("AC", "before region_features")
+        feats = region_features(region_bgr)
+        dbg("AD", "after region_features", None if feats is None else feats.shape)
+
+        if feats is None:
+            dbg("AE", "feats is None")
+            return "UNK", 0.0
+
+        if feats.ndim != 2:
+            dbg("AF", "before reshape", feats.shape)
+            feats = feats.reshape(1, -1)
+            dbg("AG", "after reshape", feats.shape)
+
+        if expected_features is not None and feats.shape[1] != expected_features:
+            print(
+                f"WARNING: feature count mismatch. got {feats.shape[1]}, "
+                f"expected {expected_features}. Returning UNK.",
+                flush=True
+            )
+            dbg("AH", "feature mismatch")
+            return "UNK", 0.0
+
+        dbg("AI", "before predict")
+        pred = clf.predict(feats)[0]
+        dbg("AJ", "after predict", pred)
+
+        dbg("AK", "before predict_proba")
         probs = clf.predict_proba(feats)[0]
+        dbg("AL", "after predict_proba", probs)
+
+        dbg("AM", "before argsort")
+        order = np.argsort(probs)[::-1]
+        dbg("AN", "after argsort", order)
+
+        k1 = int(order[0])
+        top1 = float(probs[k1])
+        lab1 = str(classes[k1]).upper()
+        dbg("AO", "top1", "idx=", k1, "label=", lab1, "conf=", top1)
+
+        if len(order) > 1:
+            k2 = int(order[1])
+            top2 = float(probs[k2])
+        else:
+            k2 = -1
+            top2 = 0.0
+        dbg("AP", "top2", "idx=", k2, "conf=", top2)
+
+        margin = top1 - top2
+        dbg("AQ", "margin", margin)
+
+        if top1 < REGION_CONF_MIN:
+            dbg("AR", "reject due to REGION_CONF_MIN", top1, REGION_CONF_MIN)
+            return "UNK", top1
+        if margin < TOP2_MARGIN_MIN:
+            dbg("AS", "reject due to TOP2_MARGIN_MIN", margin, TOP2_MARGIN_MIN)
+            return "UNK", top1
+
+        dbg("AT", "return accepted label", lab1, top1)
+        return lab1, top1
+
     except Exception as e:
-        print("WARNING: predict_proba failed: - Untitled-2:409", repr(e))
+        print("WARNING: predict_region_label_conf failed:", repr(e), flush=True)
+        dbg_exc("AU")
         return "UNK", 0.0
-
-    order = np.argsort(probs)[::-1]
-
-    k1 = int(order[0])
-    top1 = float(probs[k1])
-    lab1 = str(classes[k1]).upper()
-
-    if len(order) > 1:
-        k2 = int(order[1])
-        top2 = float(probs[k2])
-    else:
-        top2 = 0.0
-
-    margin = top1 - top2
-    if top1 < REGION_CONF_MIN:
-        return "UNK", top1
-    if margin < TOP2_MARGIN_MIN:
-        return "UNK", top1
-    return lab1, top1
 
 
 def get_color_patches(slot_bgr):
@@ -610,32 +674,51 @@ class VoteGrid3x3States:
 # Detection helpers
 # =============================================================================
 def detect_three_color_slots(frame_bgr, clf, classes, expected_features):
+    dbg("AV", "enter detect_three_color_slots")
     _, w = frame_bgr.shape[:2]
     y1, y2 = get_front_roi(frame_bgr)
+    dbg("AW", "front roi", (y1, y2), "frame_w=", w)
+
     slots = split_into_slots(w, y1, y2, SLOT_PAD_X_FRAC_COLOR, SLOT_PAD_Y_FRAC_COLOR)
+    dbg("AX", "slots built", slots)
 
     labels = []
     confs = []
-    for (x1, sy1, x2, sy2) in slots:
+    for idx, (x1, sy1, x2, sy2) in enumerate(slots):
+        dbg("AY", f"slot {idx} before crop", (x1, sy1, x2, sy2))
         roi = frame_bgr[sy1:sy2, x1:x2]
+        dbg("AZ", f"slot {idx} roi shape", None if roi is None else roi.shape)
+
         if roi.size == 0:
+            dbg("BA", f"slot {idx} empty roi")
             labels.append("UNK")
             confs.append(0.0)
             continue
+
+        dbg("BB", f"slot {idx} before predict_slot_color_multiview")
         lab, conf = predict_slot_color_multiview(roi, clf, classes, expected_features)
+        dbg("BC", f"slot {idx} after predict_slot_color_multiview", lab, conf)
         labels.append(lab)
         confs.append(conf)
+
+    dbg("BD", "detect_three_color_slots result", labels, confs)
     return labels, confs
 
 
+
 def detect_three_object_slots(frame_bgr, aruco_detector, aruco_legacy):
+    dbg("BE", "enter detect_three_object_slots")
     h, w = frame_bgr.shape[:2]
     y1, y2 = get_front_roi(frame_bgr)
+    dbg("BF", "object roi", (y1, y2), "frame_hw=", (h, w))
+
     slots_obj = split_into_slots(w, y1, y2, SLOT_PAD_X_FRAC_OBJ, SLOT_PAD_Y_FRAC_OBJ)
+    dbg("BG", "object slots", slots_obj)
 
     exp_slots = []
-    for (x1, sy1, x2, sy2) in slots_obj:
-        exp_slots.append(expand_rect(x1, sy1, x2, sy2, w, h, OBJ_EXPAND_X_FRAC, OBJ_EXPAND_Y_FRAC))
+    for s in slots_obj:
+        exp_slots.append(expand_rect(s[0], s[1], s[2], s[3], w, h, OBJ_EXPAND_X_FRAC, OBJ_EXPAND_Y_FRAC))
+    dbg("BH", "expanded object slots", exp_slots)
 
     slot_ids = [[], [], []]
 
@@ -644,12 +727,18 @@ def detect_three_object_slots(frame_bgr, aruco_detector, aruco_legacy):
         fy1 = min(s[1] for s in exp_slots)
         fx2 = max(s[2] for s in exp_slots)
         fy2 = max(s[3] for s in exp_slots)
+        dbg("BI", "full object roi", (fx1, fy1, fx2, fy2))
 
         full_roi = frame_bgr[fy1:fy2, fx1:fx2]
+        dbg("BJ", "full object roi shape", None if full_roi is None else full_roi.shape)
+
         if full_roi.size != 0:
             seen = set()
-            for gray in aruco_gray_variants(full_roi):
+            for var_idx, gray in enumerate(aruco_gray_variants(full_roi)):
+                dbg("BK", "before detect_aruco_corners", "variant=", var_idx, "shape=", gray.shape)
                 corners, ids = detect_aruco_corners(gray, aruco_detector, aruco_legacy)
+                dbg("BL", "after detect_aruco_corners", "ids=", None if ids is None else ids.flatten().tolist())
+
                 if ids is None or len(ids) == 0:
                     continue
 
@@ -667,6 +756,7 @@ def detect_three_object_slots(frame_bgr, aruco_detector, aruco_legacy):
                     if key not in seen:
                         slot_ids[best_slot].append(int(marker_id))
                         seen.add(key)
+                        dbg("BM", "marker assigned", "slot=", best_slot, "id=", int(marker_id))
 
     obj_states = []
     for i in range(3):
@@ -675,13 +765,17 @@ def detect_three_object_slots(frame_bgr, aruco_detector, aruco_legacy):
             obj_states.append(decoded_state)
         else:
             obj_states.append(STATE_EMPTY)
+
+    dbg("BN", "detect_three_object_slots result", obj_states, slot_ids)
     return obj_states, slot_ids
+
 
 
 # =============================================================================
 # Capture one heading using one shared loop for both color + object
 # =============================================================================
 def capture_heading(cap, clf, classes, expected_features, aruco_detector, aruco_legacy, seconds=HEADING_CAPTURE_SECONDS):
+    dbg("BO", "enter capture_heading", "seconds=", seconds)
     color_votes = [Counter(), Counter(), Counter()]
     object_votes = [Counter(), Counter(), Counter()]
 
@@ -690,19 +784,37 @@ def capture_heading(cap, clf, classes, expected_features, aruco_detector, aruco_
     used_frames = 0
 
     while time.time() - t0 < seconds:
+        dbg("BP", "loop top", "elapsed=", round(time.time() - t0, 3), "frame_i=", frame_i, "used_frames=", used_frames)
+
+        dbg("BQ", "before cap.read")
         ok, frame = cap.read()
+        dbg("BR", "after cap.read", "ok=", ok, "frame_none=", frame is None)
+
         if not ok or frame is None:
+            dbg("BS", "skip because frame invalid")
             continue
 
         frame_i += 1
+        dbg("BT", "after frame_i increment", frame_i)
+
         if FRAME_SAMPLE_RATE > 1 and (frame_i % FRAME_SAMPLE_RATE != 0):
+            dbg("BU", "skip by FRAME_SAMPLE_RATE")
             continue
 
+        dbg("BV", "before prepare_frame", frame.shape)
         frame = prepare_frame(frame)
-        used_frames += 1
+        dbg("BW", "after prepare_frame", frame.shape)
 
+        used_frames += 1
+        dbg("BX", "after used_frames increment", used_frames)
+
+        dbg("BY", "before detect_three_color_slots")
         labels, _ = detect_three_color_slots(frame, clf, classes, expected_features)
+        dbg("BZ", "after detect_three_color_slots", labels)
+
+        dbg("CA", "before detect_three_object_slots")
         obj_states, slot_ids = detect_three_object_slots(frame, aruco_detector, aruco_legacy)
+        dbg("CB", "after detect_three_object_slots", obj_states, slot_ids)
 
         for i in range(3):
             color_votes[i][labels[i]] += 1
@@ -710,10 +822,12 @@ def capture_heading(cap, clf, classes, expected_features, aruco_detector, aruco_
                 object_votes[i][obj_states[i]] += 2
             else:
                 object_votes[i][STATE_EMPTY] += 1
+        dbg("CC", "after vote update", color_votes, object_votes)
 
     colors_out = []
     objs_out = []
 
+    dbg("CD", "before final vote collapse")
     for i in range(3):
         if not color_votes[i]:
             colors_out.append("UNK")
@@ -742,7 +856,9 @@ def capture_heading(cap, clf, classes, expected_features, aruco_detector, aruco_
         else:
             objs_out.append(STATE_EMPTY)
 
+    dbg("CE", "capture_heading result", colors_out, objs_out, used_frames)
     return colors_out, objs_out, used_frames
+
 
 
 # =============================================================================
@@ -984,49 +1100,56 @@ def save_scan_result_txt(path, letters_row, final_state_mat, strict, best, known
 # MAIN
 # =============================================================================
 def main():
-    print("SCRIPT FILE: - Untitled-2:987", __file__)
-    print("HOME_DIR: - Untitled-2:988", HOME_DIR)
-    print("BASE_DIR: - Untitled-2:989", BASE_DIR)
-    print("MODEL_PATH: - Untitled-2:990", MODEL_PATH)
-    print("OUTPUT_TXT_PATH: - Untitled-2:991", OUTPUT_TXT_PATH)
+    print("SCRIPT FILE: - Untitled-2:990", __file__)
+    print("HOME_DIR: - Untitled-2:991", HOME_DIR)
+    print("BASE_DIR: - Untitled-2:992", BASE_DIR)
+    print("MODEL_PATH: - Untitled-2:993", MODEL_PATH)
+    print("OUTPUT_TXT_PATH: - Untitled-2:994", OUTPUT_TXT_PATH)
 
     if not os.path.exists(MODEL_PATH):
-        print("ERROR: tile_color_model.joblib not found: - Untitled-2:994", MODEL_PATH)
+        print("ERROR: tile_color_model.joblib not found: - Untitled-2:997", MODEL_PATH)
         return
 
+    dbg("CF", "before load_model_bundle")
     try:
         clf, classes, expected_features = load_model_bundle(MODEL_PATH)
+        dbg("CG", "after load_model_bundle")
     except Exception as e:
-        print("ERROR while loading model bundle: - Untitled-2:1000", repr(e))
+        print("ERROR while loading model bundle: - Untitled-2:1003", repr(e))
         return
 
+    dbg("CH", "before init_aruco")
     aruco_detector, aruco_legacy = init_aruco()
-    print("Aruco enabled? - Untitled-2:1004", (aruco_detector is not None or aruco_legacy is not None))
-    print("Aruco dictionary: - Untitled-2:1005", ARUCO_DICT_NAME)
-    print("TARGET IDs: - Untitled-2:1006", TARGET_IDS, " OBSTACLE IDs:", OBSTACLE_IDS)
+    dbg("CI", "after init_aruco")
+    print("Aruco enabled? - Untitled-2:1007", (aruco_detector is not None or aruco_legacy is not None))
+    print("Aruco dictionary: - Untitled-2:1008", ARUCO_DICT_NAME)
+    print("TARGET IDs: - Untitled-2:1009", TARGET_IDS, " OBSTACLE IDs:", OBSTACLE_IDS)
 
+    dbg("CJ", "before open_camera in main")
     cap = open_camera(CAMERA_INDEX)
+    dbg("CK", "after open_camera in main", "isOpened=", cap.isOpened() if cap else None)
     if not cap.isOpened():
-        print("ERROR: Cannot open camera. - Untitled-2:1010")
+        print("ERROR: Cannot open camera. - Untitled-2:1013")
         return
 
     color_grid = VoteGrid3x3Labels()
     raw_object_grid = VoteGrid3x3States()
 
-    print("\nTerminalonly scan mode - Untitled-2:1016")
-    print("No OpenCV display windows are used. - Untitled-2:1017")
-    print(f"Camera frame: {CAMERA_FRAME_WIDTH}x{CAMERA_FRAME_HEIGHT} - Untitled-2:1018")
-    print(f"Processing width: {PROCESS_WIDTH} - Untitled-2:1019")
-    print(f"Center crop enabled: {USE_CENTER_CROP}  fraction={CENTER_CROP_FRAC} - Untitled-2:1020")
-    print("\nYou can start the 4view scan from ANY robotrelative side. - Untitled-2:1021")
-    print("Choose which robotrelative side you will scan first: FRONT / RIGHT / BACK / LEFT - Untitled-2:1022")
-    print("Then choose whether each next scan turns CW or CCW around the robot. - Untitled-2:1023")
-    print("Type q then Enter to quit.\n - Untitled-2:1024")
+    print("\nTerminalonly scan mode - Untitled-2:1019")
+    print("No OpenCV display windows are used. - Untitled-2:1020")
+    print(f"Camera frame: {CAMERA_FRAME_WIDTH}x{CAMERA_FRAME_HEIGHT} - Untitled-2:1021")
+    print(f"Processing width: {PROCESS_WIDTH} - Untitled-2:1022")
+    print(f"Center crop enabled: {USE_CENTER_CROP}  fraction={CENTER_CROP_FRAC} - Untitled-2:1023")
+    print("\nYou can start the 4view scan from ANY robotrelative side. - Untitled-2:1024")
+    print("Choose which robotrelative side you will scan first: FRONT / RIGHT / BACK / LEFT - Untitled-2:1025")
+    print("Then choose whether each next scan turns CW or CCW around the robot. - Untitled-2:1026")
+    print("Type q then Enter to quit.\n - Untitled-2:1027")
 
+    dbg("CL", "before start_local prompt loop")
     while True:
         start_local_in = input("Start local side [front/right/back/left] (default front): ").strip()
         if start_local_in.lower() == "q":
-            print("Quit. - Untitled-2:1029")
+            print("Quit. - Untitled-2:1032")
             cap.release()
             return
         if start_local_in == "":
@@ -1034,33 +1157,37 @@ def main():
         start_local = normalize_local_direction_name(start_local_in)
         if start_local is not None:
             break
-        print("Invalid choice. Try again. - Untitled-2:1037")
+        print("Invalid choice. Try again. - Untitled-2:1040")
 
+    dbg("CM", "before sweep prompt loop")
     while True:
         sweep_dir = input("Sweep direction [cw/ccw] (default cw): ").strip().lower()
         if sweep_dir == "q":
-            print("Quit. - Untitled-2:1042")
+            print("Quit. - Untitled-2:1045")
             cap.release()
             return
         if sweep_dir == "":
             sweep_dir = "cw"
         if sweep_dir in ("cw", "ccw"):
             break
-        print("Invalid sweep. Try again. - Untitled-2:1049")
+        print("Invalid sweep. Try again. - Untitled-2:1052")
 
+    dbg("CN", "before build_scan_sequence", start_local, sweep_dir)
     scan_sequence = build_scan_sequence(start_local, sweep_dir)
+    dbg("CO", "after build_scan_sequence", scan_sequence)
 
-    print("\nPlanned local scan order: - Untitled-2:1053", " -> ".join(scan_sequence))
-    print("Example meaning: these are ROBOTrelative sides, not map directions.\n - Untitled-2:1054")
+    print("\nPlanned local scan order: - Untitled-2:1056", " -> ".join(scan_sequence))
+    print("Example meaning: these are ROBOTrelative sides, not map directions.\n - Untitled-2:1057")
 
     heading_index = 0
 
+    dbg("CP", "before heading loop")
     while heading_index < 4:
         heading_name = scan_sequence[heading_index]
         cmd = input(f"Point camera to robot {heading_name}. Press Enter to scan: ").strip().lower()
 
         if cmd == "q":
-            print("Quit. - Untitled-2:1063")
+            print("Quit. - Untitled-2:1066")
             cap.release()
             return
 
@@ -1068,20 +1195,23 @@ def main():
             color_grid = VoteGrid3x3Labels()
             raw_object_grid = VoteGrid3x3States()
             heading_index = 0
-            print("\n=== Scan reset ===\n - Untitled-2:1071")
+            print("\n=== Scan reset ===\n - Untitled-2:1074")
             continue
 
-        print(f"\n=== Capturing robotlocal side: {heading_name} === - Untitled-2:1074")
+        dbg("CQ", "about to capture heading", heading_name)
+        print(f"\n=== Capturing robotlocal side: {heading_name} === - Untitled-2:1077")
         t0 = time.time()
+        dbg("CR", "before capture_heading call")
         colors_3, objs_3, used_frames = capture_heading(
             cap, clf, classes, expected_features, aruco_detector, aruco_legacy, seconds=HEADING_CAPTURE_SECONDS
         )
         dt = time.time() - t0
+        dbg("CS", "after capture_heading call", colors_3, objs_3, used_frames, round(dt, 3))
 
-        print(f"Used frames: {used_frames} - Untitled-2:1081")
-        print(f"Elapsed: {dt:.2f} s - Untitled-2:1082")
-        print(f"Observed {heading_name} colors (L>R): {colors_3} - Untitled-2:1083")
-        print(f"Observed {heading_name} raw objects (L>R): {[state_char(s) for s in objs_3]} - Untitled-2:1084")
+        print(f"Used frames: {used_frames} - Untitled-2:1084")
+        print(f"Elapsed: {dt:.2f} s - Untitled-2:1085")
+        print(f"Observed {heading_name} colors (L>R): {colors_3} - Untitled-2:1086")
+        print(f"Observed {heading_name} raw objects (L>R): {[state_char(s) for s in objs_3]} - Untitled-2:1087")
 
         cells = HEADING_TO_CELLS[heading_name]
         for tlabel, raw_st, (gx, gy) in zip(colors_3, objs_3, cells):
@@ -1089,58 +1219,65 @@ def main():
             raw_object_grid.add(gx, gy, raw_st)
 
         heading_index += 1
-        print(f"Scan step {heading_index}/4 done.\n - Untitled-2:1092")
+        print(f"Scan step {heading_index}/4 done.\n - Untitled-2:1095")
 
+    dbg("CT", "before final matrix build")
     final_color_mat = color_grid.matrix()
     final_raw_obj_mat = raw_object_grid.matrix()
+    dbg("CU", "after grid matrix build", final_color_mat, final_raw_obj_mat)
     final_state_mat = build_state_grid(final_color_mat, final_raw_obj_mat)
 
+    dbg("CV", "before letters conversion")
     small_letters = labels_3x3_to_letters(final_color_mat)
     letters_row = flatten_letters_row(small_letters)
+    dbg("CW", "letters row", letters_row)
     known = count_known_neighbors(small_letters)
 
-    print("\n=== SCAN OVER === - Untitled-2:1102")
-    print("letters_row: - Untitled-2:1103", ",".join(letters_row))
-    print("known neighbors: - Untitled-2:1104", f"{known}/8")
+    print("\n=== SCAN OVER === - Untitled-2:1105")
+    print("letters_row: - Untitled-2:1106", ",".join(letters_row))
+    print("known neighbors: - Untitled-2:1107", f"{known}/8")
 
+    dbg("CX", "before find_locations", "known=", known)
     if known >= MIN_KNOWN_NEIGHBORS:
         strict, best = find_locations(BIG_GRID, small_letters, min_known=MIN_KNOWN_NEIGHBORS)
+        dbg("CY", "after find_locations", strict, best)
     else:
         strict, best = [], []
-        print(f"Not enough known neighbors for reliable 9x10 match (need >= {MIN_KNOWN_NEIGHBORS}). - Untitled-2:1110")
+        print(f"Not enough known neighbors for reliable 9x10 match (need >= {MIN_KNOWN_NEIGHBORS}). - Untitled-2:1113")
 
     if strict and len(strict) == 1:
         r, c, deg, flipped, m, k = strict[0]
         facing_map = rotation_deg_to_map_facing(deg)
         moves = movement_translation_table(facing_map)
-        print(f"UNIQUE STRICT MATCH center=(Row={r+1}, Col={c+1}) - Untitled-2:1116")
-        print(f"rotation_ccw_deg={deg} - Untitled-2:1117")
-        print(f"front_direction={rotation_deg_to_front_label(deg)} - Untitled-2:1118")
-        print(f"robot_facing_map={facing_map} - Untitled-2:1119")
-        print(f"score={m}/{k}  flipped={flipped} - Untitled-2:1120")
-        print("\nMap command > robot should do: - Untitled-2:1121")
-        print(f"map UP    > {moves['UP']} - Untitled-2:1122")
-        print(f"map RIGHT > {moves['RIGHT']} - Untitled-2:1123")
-        print(f"map DOWN  > {moves['DOWN']} - Untitled-2:1124")
-        print(f"map LEFT  > {moves['LEFT']} - Untitled-2:1125")
+        print(f"UNIQUE STRICT MATCH center=(Row={r+1}, Col={c+1}) - Untitled-2:1119")
+        print(f"rotation_ccw_deg={deg} - Untitled-2:1120")
+        print(f"front_direction={rotation_deg_to_front_label(deg)} - Untitled-2:1121")
+        print(f"robot_facing_map={facing_map} - Untitled-2:1122")
+        print(f"score={m}/{k}  flipped={flipped} - Untitled-2:1123")
+        print("\nMap command > robot should do: - Untitled-2:1124")
+        print(f"map UP    > {moves['UP']} - Untitled-2:1125")
+        print(f"map RIGHT > {moves['RIGHT']} - Untitled-2:1126")
+        print(f"map DOWN  > {moves['DOWN']} - Untitled-2:1127")
+        print(f"map LEFT  > {moves['LEFT']} - Untitled-2:1128")
     elif strict:
-        print(f"MULTIPLE STRICT MATCHES ({len(strict)}) - Untitled-2:1127")
+        print(f"MULTIPLE STRICT MATCHES ({len(strict)}) - Untitled-2:1130")
         for idx, (r, c, deg, flipped, m, k) in enumerate(strict[:10], start=1):
             print(
                 f"{idx}. center=(Row={r+1}, Col={c+1}) rot={deg} front={rotation_deg_to_front_label(deg)} "
                 f"robot_facing_map={rotation_deg_to_map_facing(deg)} flipped={flipped} score={m}/{k}"
             )
     elif best:
-        print("No strict match. Best partial match(es): - Untitled-2:1134")
+        print("No strict match. Best partial match(es): - Untitled-2:1137")
         for idx, (r, c, deg, flipped, m, k) in enumerate(best[:10], start=1):
             print(
                 f"{idx}. center=(Row={r+1}, Col={c+1}) rot={deg} front={rotation_deg_to_front_label(deg)} "
                 f"robot_facing_map={rotation_deg_to_map_facing(deg)} flipped={flipped} score={m}/{k}"
             )
 
+    dbg("CZ", "before save_scan_result_txt")
     save_scan_result_txt(OUTPUT_TXT_PATH, letters_row, final_state_mat, strict, best, known, start_local, sweep_dir)
-    print(f"\nSaved text result to: {OUTPUT_TXT_PATH} - Untitled-2:1142")
-    print("\a - Untitled-2:1143")
+    print(f"\nSaved text result to: {OUTPUT_TXT_PATH} - Untitled-2:1145")
+    print("\a - Untitled-2:1146")
 
     cap.release()
 
